@@ -48,7 +48,13 @@ export class Reports {
 
   async #tick() {
     for (const { task, every_ms: every } of this.#store.dueReports(this.#now())) {
-      await this.#telegram.send(`📊 ${this.#describe(this.#store.task(task))}`, this.#stop.signal);
+      try {
+        await this.#telegram.send(`📊 ${this.#describe(this.#store.task(task))}`, this.#stop.signal);
+      } catch (error) {
+        // Отказ по одному отчёту не должен держать остальные.
+        if (this.#stop.signal.aborted) return;
+        this.#log(`отчёт ${task}: ${error.message}`);
+      }
       this.#store.delayReport(task, this.#now() + every);
     }
   }

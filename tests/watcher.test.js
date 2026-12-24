@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 
 import { AfmRefusal } from '../src/afm-serve.js';
@@ -46,9 +49,9 @@ function setup(t) {
     folder: async (repo) => repo,
     run: async (argv, folder) => {
       env.commands.push([argv.join(' '), folder]);
-      if (argv[0] === 'git') return argv.at(-1).startsWith('нет') ? { code: 1, output: '' } : { code: 0, output: 'abcdef1234567890\n' };
+      if (argv[0] === 'git') return argv.at(-1).startsWith('нет') ? { code: 1, output: '', stdout: '' } : { code: 0, output: 'warning: x', stdout: 'abcdef1234567890\n' };
       if (argv[2] === 'view') return { code: 0, output: `начало ghp_${'a'.repeat(30)} упал тест` };
-      return env.gh === null ? { code: 1, output: 'нет сети' } : { code: 0, output: JSON.stringify(env.gh) };
+      return env.gh === null ? { code: 1, output: 'нет сети', stdout: '' } : { code: 0, output: 'warning: x', stdout: JSON.stringify(env.gh) };
     },
     notifyLeader: (task, text) => env.told.push([task.id, text]),
     now: () => env.now,
@@ -136,16 +139,18 @@ test('отказ afm сразу виден ведущему, наблюдени�
   await assert.rejects(watcher.startRun(task, { ...RUN, pipeline: 'dev' }), /\/stop|либо/);
 });
 
-test('конец рана приходит один раз и освобождает afm', async (t) => {
+test('конец рана приходит один раз, когда вышел процесс', async (t) => {
   const { watcher, serve, task, told, last } = setup(t);
   await watcher.startRun(task, RUN);
   await watcher.tick();
-  serve.row = { ...serve.row, outcome: 'finished', actions: ['release'] };
+  serve.row = { ...serve.row, outcome: 'finished' };
+  await watcher.tick();
+  assert.equal(told.length, 0);
+  serve.row = { run_id: 'r1', instance_id: 'i1', outcome: 'finished', launch: { state: 'exited' } };
   await watcher.tick();
   await watcher.tick();
   assert.equal(told.length, 1);
-  assert.match(last(), /✅ закончен[^]*r1/);
-  assert.deepEqual(serve.named('afm_run_release'), [{ run_id: 'r1' }]);
+  assert.match(last(), /✅ закончен[^]*Файлы: \/p\/\.afm\/runs\/r1/);
   assert.deepEqual(watcher.lines(task.id), []);
 });
 
@@ -168,12 +173,13 @@ test('короткий обрыв связи не беспокоит, долги
 
 test('за чужим раном можно следить, но не остановить его', async (t) => {
   const { watcher, serve, task } = setup(t);
-  await assert.rejects(watcher.watchRun(task, 'нет'), /не знает/);
+  await assert.rejects(watcher.watchRun(task, 'нет'), /не ведёт/);
   await watcher.watchRun(task, 'r1');
   assert.match(await watcher.watchRun(task, 'r1'), /уже слежу/);
   await watcher.tick();
   assert.match(watcher.lines(task.id)[0], /готово 1 из 2/);
-  assert.match(await watcher.stopRun(task, 'r1'), /продолжает идти/);
+  await assert.rejects(watcher.stopRun(task, 'r1'), /unwatch/);
+  assert.match(watcher.unwatch(task, watcher.open(task.id)[0].slice(0, 8)), /Больше не слежу/);
   assert.equal(serve.named('afm_run_cancel').length, 0);
   assert.deepEqual(watcher.lines(task.id), []);
   await watcher.startRun(task, RUN);
@@ -261,4 +267,123 @@ test('отчёт приходит по таймеру, пропущенные с
   now += 20 * MINUTE;
   await reports.tick();
   assert.equal(sent.length, 2);
+});
+
+test('repeat: следующий круг в том же процессе остаётся под присмотром', async (t) => {
+  const { watcher, serve, task, told, last } = setup(t);
+  await watcher.startRun(task, RUN);
+  serve.pending = [failed];
+  await watcher.tick();
+  serve.row = { ...serve.row, outcome: 'finished' };
+  await watcher.tick();
+  serve.row = { ...serve.row, run_id: 'r2', outcome: undefined };
+  await watcher.tick();
+  assert.equal(told.length, 2);
+  assert.match(last(), /стадия упала[^]*runs\/r2/);
+  assert.deepEqual(serve.named('afm_run_release'), []);
+});
+
+test('процесс держится после итога: через 3 минуты ран считается законченным', async (t) => {
+  const env = setup(t);
+  await env.watcher.startRun(env.task, RUN);
+  env.serve.row = { ...env.serve.row, outcome: 'failed' };
+  await env.watcher.tick();
+  env.now += 4 * MINUTE;
+  await env.watcher.tick();
+  assert.match(env.last(), /❌ не удался/);
+});
+
+test('новый процесс того же рана не путается со старым', async (t) => {
+  const { watcher, serve, task, told } = setup(t);
+  await watcher.startRun(task, RUN);
+  await watcher.tick();
+  const { tool } = serve;
+  serve.tool = async (name, args) => {
+    const answer = await tool.call(serve, name, args);
+    if (answer.runs) answer.runs.push({ run_id: 'r1', instance_id: 'старый', outcome: 'interrupted', launch: { state: 'exited' } });
+    return answer;
+  };
+  serve.row = { ...serve.row, liveness: 'unreachable' };
+  await watcher.tick();
+  assert.equal(told.length, 0);
+  assert.equal(watcher.busy(task.id), true);
+});
+
+test('итог чужого рана берётся из его папки, когда afm о нём забыл', async (t) => {
+  const { watcher, serve, task, last } = setup(t);
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'run-'));
+  t.after(() => fs.rmSync(root, { recursive: true }));
+  serve.row = { ...serve.row, project_root: root };
+  await watcher.watchRun(task, 'r1');
+  fs.mkdirSync(path.join(root, '.afm/runs/r1'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.afm/runs/r1/state.json'), '{"run_status":"finished"}');
+  serve.row = null;
+  await watcher.tick();
+  assert.match(last(), /✅ закончен/);
+});
+
+test('заявка без связи ждёт конца паузы, её можно снять', async (t) => {
+  const { watcher, serve, store, task } = setup(t);
+  serve.offline = true;
+  await watcher.startRun(task, RUN);
+  serve.offline = false;
+  store.paused = true;
+  await watcher.tick();
+  assert.equal(serve.launches.size, 0);
+  assert.throws(() => watcher.unwatch(task, 'нет'), /нет/);
+  watcher.unwatch(task, watcher.open(task.id)[0].slice(0, 8));
+  store.paused = false;
+  await watcher.tick();
+  assert.equal(serve.launches.size, 0);
+  assert.equal(watcher.busy(task.id), false);
+});
+
+test('после долгого обрыва наблюдение не считается ожиданием', async (t) => {
+  const env = setup(t);
+  await env.watcher.watchCi(env.task, { repo: '/p', commit: 'feat' });
+  env.gh = null;
+  await env.watcher.tick();
+  assert.equal(env.watcher.busy(env.task.id), true);
+  env.now += 6 * MINUTE;
+  await env.watcher.tick();
+  assert.equal(env.watcher.busy(env.task.id), false);
+});
+
+test('неудачный запуск называет причину, лимит подписки не беспокоит, закрытой задаче наблюдение не заводится', async (t) => {
+  const { watcher, serve, store, task, told, last } = setup(t);
+  await watcher.startRun(task, RUN);
+  serve.pending = [{ id: 'b:quota', type: 'quota', stage_id: 'b', allowed_actions: [] }];
+  await watcher.tick();
+  assert.equal(told.length, 0);
+  serve.row = { instance_id: 'i1', launch: { state: 'failed', launch_id: 'l1', error: 'exit 2' } };
+  await watcher.tick();
+  assert.match(last(), /не запустился[^]*exit 2[^]*l1\.log/);
+  store.setStatus(task.id, 'stopped');
+  await assert.rejects(watcher.startRun(task, RUN), /остановлена/);
+  await assert.rejects(watcher.watchCi(task, { repo: '/p', commit: 'feat' }), /остановлена/);
+});
+
+test('ответ рану, данный во время проверки, не приходит ведущему снова', async (t) => {
+  const { watcher, serve, task, told } = setup(t);
+  await watcher.startRun(task, RUN);
+  serve.pending = [failed];
+  await watcher.tick();
+  const tick = watcher.tick();
+  const answer = watcher.decide(task, { run: 'r1', action: 'b:failed', decision: 'retry', text: '' }).then(() => { serve.pending = []; });
+  await Promise.all([tick, answer]);
+  await watcher.tick();
+  assert.equal(told.length, 1);
+});
+
+test('отказ Telegram по одному отчёту не держит другие', async (t) => {
+  const { store, task } = setup(t);
+  const other = store.createTask({ title: 'вторая', cwd: '/p' }, 'x');
+  const sent = [];
+  let now = 0;
+  const send = async (text) => { if (/релиз/.test(text)) throw new Error('400'); sent.push(text); };
+  const reports = new Reports({ store, telegram: { send }, describe: ({ title }) => title, now: () => now });
+  for (const one of [task, other]) reports.set(one, 1);
+  now = 2 * MINUTE;
+  await reports.tick();
+  assert.deepEqual(sent, ['📊 вторая']);
 });

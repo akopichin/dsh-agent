@@ -36,7 +36,7 @@ export class AfmServe {
       response = await this.#call(name, args, timeoutMs);
     }
     const { result, error } = await answerOf(response);
-    if (error) throw new Error(`afm serve: ${error.message}`);
+    if (error) throw new AfmRefusal(error);
     if (!result.isError) return result.structuredContent;
     throw new AfmRefusal(result.structuredContent ?? { message: result.content[0].text });
   }

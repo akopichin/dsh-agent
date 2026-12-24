@@ -48,7 +48,7 @@ export class ChatBridge {
    * show(sessionId, папка) добавляет разговор в список Desktop, повтор безвреден.
    * transcribe(звук, signal) возвращает текст голосового.
    * decide(id, ответ) принимает решение по команде на Mac, false: вопрос уже закрыт.
-   * tasks: получает seenByMain(id реплики), mainReady() и ownerAnswer(id задачи, текст).
+   * tasks: получает seenByMain(id реплики), mainReady() и ownerAnswer(id задачи, вопрос, ответ).
    * commands: { '/имя': () => текст ответа }, работают без модели.
    */
   constructor({ sessions, telegram, state, save, cwd, commands = {}, tasks, show = async () => {}, transcribe, decide = () => false, log = () => {}, retryDelayMs = 2000 }) {
@@ -159,7 +159,7 @@ export class ChatBridge {
   async #answerTask({ reply_to_message: question }, text, signal) {
     const [, first, last] = (question?.from?.is_bot && TASK_QUESTION.exec(question.text)) || [];
     if (!first && !last) return false;
-    const result = await this.#tasks.ownerAnswer(first ?? last, text).catch((error) => `Не передал: ${error.message}`);
+    const result = await this.#tasks.ownerAnswer(first ?? last, question.text, text).catch((error) => `Не передал: ${error.message}`);
     await this.#telegram.send(result, signal);
     return true;
   }

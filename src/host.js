@@ -282,8 +282,8 @@ export class Host {
   }
 
   async #isPushed(folder, refs) {
-    const { code, output } = await this.#git(folder, 'ls-remote', 'origin', ...refs.map(({ dst }) => dst));
-    return code === 0 && refs.every(({ sha, dst }) => output.split('\n').includes(`${sha}\t${dst}`));
+    const { code, stdout } = await this.#git(folder, 'ls-remote', 'origin', ...refs.map(({ dst }) => dst));
+    return code === 0 && refs.every(({ sha, dst }) => stdout.split('\n').includes(`${sha}\t${dst}`));
   }
 
   #reply({ task, command }, outcome, text) {
@@ -307,16 +307,16 @@ export class Host {
   }
 
   async #read(folder, ...args) {
-    const { code, output } = await this.#git(folder, ...args);
-    return code === 0 ? output.trim() : null;
+    const { code, stdout } = await this.#git(folder, ...args);
+    return code === 0 ? stdout.trim() : null;
   }
 
-  /** id: общий каталог git, одинаковый у всех worktree проекта. */
   /** Полный путь репозитория, в котором помощнику можно работать. */
   async folder(repo) {
     return (await this.#repo(repo)).folder;
   }
 
+  /** id: общий каталог git, одинаковый у всех worktree проекта. */
   async #repo(repo) {
     const wanted = path.resolve(repo.replace(/^~(?=\/|$)/, os.homedir()));
     if (!fs.statSync(wanted, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`Нет папки ${wanted}`);
@@ -373,11 +373,11 @@ export class Host {
 
   async #pinMerge(folder, { argv, needs, push }) {
     const number = argv.slice(3).find((word) => !word.startsWith('-'));
-    const { code, output } = await execute(['gh', 'pr', 'view', number, '--json', 'title,headRefOid,baseRefName'], {
+    const { code, output, stdout } = await execute(['gh', 'pr', 'view', number, '--json', 'title,headRefOid,baseRefName'], {
       cwd: folder, timeoutMs: GIT_TIMEOUT_MS, signal: this.#stop.signal,
     });
     if (code !== 0) throw new Error(`Не смог прочитать PR ${number}: ${output.trim()}`);
-    const { title, headRefOid: sha, baseRefName: base } = JSON.parse(output);
+    const { title, headRefOid: sha, baseRefName: base } = JSON.parse(stdout);
     return { argv: [...argv, '--match-head-commit', sha], needs, push, pr: { title, sha, base } };
   }
 

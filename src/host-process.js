@@ -5,16 +5,17 @@ const QUIET = {
   GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat', PAGER: 'cat', GIT_EDITOR: 'true', GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', NO_COLOR: '1',
 };
 
-/** Запускает программу без оболочки. Возвращает { code, output }, code: null, если не уложилась во время или не запустилась. */
+/** Запускает программу без оболочки. Возвращает { code, output, stdout }: output вместе с ошибками, stdout без них. code: null, если не уложилась во время или не запустилась. */
 export function execute([program, ...args], { cwd, timeoutMs, signal }) {
-  if (signal?.aborted) return Promise.resolve({ code: null, output: '[остановлено вместе с DSH]' });
+  if (signal?.aborted) return Promise.resolve({ code: null, output: '[остановлено вместе с DSH]', stdout: '' });
   return new Promise((resolve) => {
     // Своя группа процессов: остановить нужно и потомков.
     const child = spawn(program, args, { cwd, env: { ...process.env, ...QUIET }, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
     let output = '';
+    let stdout = '';
     let ending = '';
     const add = (chunk) => { output = (output + chunk).slice(-OUTPUT_LIMIT); };
-    child.stdout.setEncoding('utf8').on('data', add);
+    child.stdout.setEncoding('utf8').on('data', add).on('data', (chunk) => { stdout = (stdout + chunk).slice(-OUTPUT_LIMIT); });
     child.stderr.setEncoding('utf8').on('data', add);
     const kill = (reason) => {
       ending = reason;
@@ -30,7 +31,7 @@ export function execute([program, ...args], { cwd, timeoutMs, signal }) {
     const finish = (code) => {
       clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
-      resolve({ code: ending ? null : code, output: redact(output + ending) });
+      resolve({ code: ending ? null : code, output: redact(output + ending), stdout: redact(stdout) });
     };
     child.on('error', (error) => { ending = `[не запустилась: ${error.message}]`; finish(null); });
     child.on('close', finish);

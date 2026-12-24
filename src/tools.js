@@ -56,11 +56,13 @@ const TOOLS = {
       decision: text('reply: ответ на вопрос, approve: одобрить план, revise: вернуть план с замечаниями, retry: повторить упавшую стадию'),
       text: text('Ответ или замечания clodik дословно. Пустая строка для approve и retry'),
     }, (args, task) => watcher.decide(task, args)),
-    tool('run_stop', 'Остановить ран, который запустила эта задача. За чужим раном только перестать следить.', { run: text('id рана') },
+    tool('run_stop', 'Остановить ран, который запустила эта задача.', { run: text('id рана') },
       (args, task) => watcher.stopRun(task, args.run)),
     tool('ci_watch', 'Следить за проверками GitHub для коммита после push. Итог и лог упавшей проверки придут отдельной репликой.', {
       repo: text('Папка репозитория, полный путь'), commit: text('Коммит или ветка, которую запушили'),
     }, (args, task) => watcher.watchCi(task, args)),
+    tool('unwatch', 'Перестать следить за раном или CI. Сами они продолжают идти. Незапущенная заявка на ран снимается.', { id: text('id наблюдения') },
+      (args, task) => watcher.unwatch(task, args.id)),
     tool('progress', 'Переписать файл прогресса целиком. Владелец видит его, спрашивая «как дела».', {
       text: text('Строки «Состояние», «Сейчас», «Сделано», «Проблемы», «Жду от владельца»'),
     }, (args, task) => { tasks.progress(task, args.text); return 'Записано.'; }),

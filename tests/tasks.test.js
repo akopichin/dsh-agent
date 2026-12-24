@@ -73,9 +73,10 @@ function setup(t, root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tasks-')), s
   const channels = [];
   const shown = [];
   const host = { ended: [], waiting: false, busy() { return this.waiting; }, taskEnded(id) { this.ended.push(id); }, async remember() {}, async otherChanges() { return this.changes ?? ''; } };
+  const watcher = { left: [], busy: () => false, lines() { return this.left; }, open() { return this.left.map((line) => `w1: ${line}`); }, taskEnded() {} };
   const store = new Store(path.join(root, 'state.db'));
   const tasks = new Tasks({
-    store, sessions, root, mainSession: () => 'главный', show: async (...args) => { shown.push(args); }, host, retryDelayMs: 2,
+    store, sessions, root, mainSession: () => 'главный', show: async (...args) => { shown.push(args); }, host, watcher, retryDelayMs: 2,
     openChannel: ({ id }) => { const channel = new FakeChannel(); channel.id = id; channels.push(channel); return channel; },
   });
   const tools = (role) => Object.fromEntries(toolsFor(role, { tasks }).map((tool) => [tool.name, tool]));
@@ -84,7 +85,7 @@ function setup(t, root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tasks-')), s
   const close = async () => { if (open) { open = false; await tasks.close(); store.close(); } };
   t.after(async () => { await close(); fs.rmSync(root, { recursive: true, force: true }); });
   return {
-    root, sessions, store, tasks, channels, shown, host, close,
+    root, sessions, store, tasks, channels, shown, host, watcher, close,
     main: (name, args = {}) => main[name].execute(args, {}),
     leader: (name, args = {}, session = 'ведущий1') => leader[name].execute(args, { agent: { session: { id: session } } }),
     async begin() {
@@ -338,7 +339,7 @@ test('ответ владельца реплаем уходит прямо clodi
   const env = setup(t);
   const task = await env.begin();
   await env.leader('ask_owner', { text: 'с чего начать?' });
-  assert.match(await env.tasks.ownerAnswer(task.id, 'с тестов'), /ведущему/);
+  assert.match(await env.tasks.ownerAnswer(task.id, 'с чего начать?', 'с тестов'), /ведущему/);
   await wait(() => env.sessions.to('ведущий1').at(-1).endsWith('с тестов'));
 
   await env.leader('clodik_send', { text: 'раз' });
@@ -348,10 +349,20 @@ test('ответ владельца реплаем уходит прямо clodi
   await env.leader('ask_owner', { text: 'выбери' });
   await wait(() => env.sessions.to('главный').length === 2);
   assert.match(env.sessions.to('главный')[1], /А или Б\?/);
-  assert.match(await env.tasks.ownerAnswer(task.id, ' Б, но *позже* '), /clodik/);
-  assert.ok(env.channels[0].asked.at(-1).endsWith('\n\n Б, но *позже* '));
+  assert.match(await env.tasks.ownerAnswer(task.id, 'выбери', ' Б, но *позже* '), /clodik/);
+  assert.ok(env.channels[0].asked.at(-1).endsWith('Вопрос:\nвыбери\n\nОтвет:\n Б, но *позже* '));
   assert.equal(env.store.task(task.id).waits_owner, 0);
   await wait(() => /ему не пересылай[^]*Б, но/.test(env.sessions.to('ведущий1').at(-1)));
   env.tasks.stop(task.id);
-  await assert.rejects(env.tasks.ownerAnswer(task.id, 'ещё'), /активной задачи нет/);
+  await assert.rejects(env.tasks.ownerAnswer(task.id, '?', 'ещё'), /активной задачи нет/);
+});
+
+test('идущий ран не даёт закончить задачу успехом, о брошенном владелец узнаёт', async (t) => {
+  const env = setup(t);
+  await env.begin();
+  env.watcher.left = ['Ран dev: готово 1 из 2'];
+  await assert.rejects(env.leader('task_finish', { ok: true, result: 'всё' }), /w1: Ран dev[^]*unwatch/);
+  await env.leader('task_finish', { ok: false, result: 'не вышло' });
+  await wait(() => env.sessions.to('главный').length === 1);
+  assert.match(env.sessions.to('главный')[0], /❌[^]*без присмотра: Ран dev/);
 });

@@ -21,7 +21,7 @@ const LEADER_FAILURES = {
 const NO_HOST = { busy: () => false, taskEnded() {}, async remember() {}, otherChanges: async () => '' };
 
 // Без слежения за ранами.
-const NO_WATCHER = { busy: () => false, lines: () => [], taskEnded() {} };
+const NO_WATCHER = { busy: () => false, lines: () => [], open: () => [], taskEnded() {} };
 
 /** Задачи: у каждой свой ведущий (сессия DSH) и свой clodik (канал ACP). */
 export class Tasks {
@@ -134,12 +134,14 @@ export class Tasks {
 
   async finish(task, { ok, result }) {
     if (ok && this.#host.busy(task.id)) throw new Error('Команда на Mac ещё выполняется или ждёт ответа владельца. Дождись её итога');
-    const watched = this.#watcher.lines(task.id);
-    if (ok && watched.length > 0) throw new Error(`Ещё идёт: ${watched.join('; ')}. Дождись конца или вызови run_stop`);
+    const watched = this.#watcher.open(task.id);
+    if (ok && watched.length > 0) throw new Error(`Ещё идёт: ${watched.join('; ')}. Дождись конца или сними наблюдение: unwatch с id в начале строки`);
     const changes = await this.#host.otherChanges(task);
     // Пока шла сверка, задачу могли остановить.
     this.#active(this.#store.task(task.id));
-    const report = [`${ok ? '✅ Задача закончена' : '❌ Задача не удалась'}: «${task.title}» (${task.id})`, result, changes].filter(Boolean).join('\n\n');
+    const lines = this.#watcher.lines(task.id);
+    const left = lines.length > 0 && `Продолжает идти без присмотра: ${lines.join('; ')}`;
+    const report = [`${ok ? '✅ Задача закончена' : '❌ Задача не удалась'}: «${task.title}» (${task.id})`, result, left, changes].filter(Boolean).join('\n\n');
     this.#notify(task, 'main', report);
     this.#end(task, ok ? 'done' : 'failed');
   }
@@ -167,8 +169,10 @@ export class Tasks {
   }
 
   /** Ответ владельца реплаем на вопрос: модели его не пересказывают. Возвращает, кому он ушёл. */
-  async ownerAnswer(id, text) {
+  async ownerAnswer(id, question, answer) {
     const task = this.#active(this.#store.task(id));
+    // Вопросов бывает несколько, а вопрос ведущего clodik не видел.
+    const text = `Вопрос:\n${question}\n\nОтвет:\n${answer}`;
     if (this.#store.lastSeenClodik(id) === undefined) {
       this.message(id, text);
       return 'Передал ведущему дословно: clodik в этой задаче ещё не начинал.';

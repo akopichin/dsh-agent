@@ -87,7 +87,7 @@
           - id: tool-registry-native
             name: '@deepseek-ai/dsh-tool-registry-native'
             config:
-              allow: [clodik_send, clodik_interrupt, host_run, run_start, run_watch, run_decide, run_stop, ci_watch, progress, ask_owner, task_finish]
+              allow: [clodik_send, clodik_interrupt, host_run, run_start, run_watch, run_decide, run_stop, ci_watch, unwatch, progress, ask_owner, task_finish]
           - id: tools
             name: dsh-agent/tools
             config: { role: leader }

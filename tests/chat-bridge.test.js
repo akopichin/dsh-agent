@@ -106,7 +106,7 @@ function setup(t, sessions = new FakeSessions(), saved = { ...EMPTY_CHAT }, comm
   const telegram = new FakeTelegram();
   const stop = new AbortController();
   const env = { sessions, telegram, saved, stop: () => stop.abort() };
-  const bridge = new ChatBridge({ sessions, telegram, state: saved, save: (state) => { env.saved = state; }, cwd: '/w', commands, tasks: { mainReady() {}, seenByMain() {}, ownerAnswer: async (...args) => { env.answered = args; if (args[1] === 'поздно') throw new Error('Такой активной задачи нет'); return 'Передал clodik дословно.'; } }, show: async (...args) => { env.shown = args; }, transcribe: async (audio) => { if (`${audio}` === 'шум') throw new Error('нет программы'); return `${audio}`.trim(); }, decide: (...args) => { env.decided = args; return args[1] === 'once'; }, retryDelayMs: 1 });
+  const bridge = new ChatBridge({ sessions, telegram, state: saved, save: (state) => { env.saved = state; }, cwd: '/w', commands, tasks: { mainReady() {}, seenByMain() {}, ownerAnswer: async (...args) => { env.answered = args; if (args[2] === 'поздно') throw new Error('Такой активной задачи нет'); return 'Передал clodik дословно.'; } }, show: async (...args) => { env.shown = args; }, transcribe: async (audio) => { if (`${audio}` === 'шум') throw new Error('нет программы'); return `${audio}`.trim(); }, decide: (...args) => { env.decided = args; return args[1] === 'once'; }, retryDelayMs: 1 });
   env.bridge = bridge;
   env.done = bridge.run(stop.signal);
   t.after(async () => { stop.abort(); await env.done; });
@@ -416,10 +416,10 @@ test('реплай на вопрос по задаче уходит в неё, �
   const end = { from: bot, text: 'хвост длинного вопроса\n\n↩️ Ответ реплаем в Telegram уйдёт дословно, минуя помощника (0a1b2c3d)' };
   telegram.attach(1, { text: ' Б, *позже* ', reply_to_message: start });
   await wait(() => telegram.sent.length === 1);
-  assert.deepEqual(env.answered, ['0a1b2c3d', ' Б, *позже* ']);
+  assert.deepEqual(env.answered, ['0a1b2c3d', start.text, ' Б, *позже* ']);
   telegram.attach(2, { voice: { file_id: 'голосом' }, reply_to_message: end });
   await wait(() => telegram.sent.length === 3);
-  assert.deepEqual(env.answered, ['0a1b2c3d', 'голосом']);
+  assert.deepEqual(env.answered, ['0a1b2c3d', end.text, 'голосом']);
   telegram.attach(3, { text: 'поздно', reply_to_message: start });
   await wait(() => telegram.sent.length === 4);
   assert.match(telegram.sent[3], /Не передал: Такой активной задачи нет/);
