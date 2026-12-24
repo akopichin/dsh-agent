@@ -50,6 +50,7 @@ export function apply(ctx, config = {}) {
     save: (state) => writeJson(stateFile, state),
     cwd,
     commands,
+    tasks,
     log,
   });
   const stop = new AbortController();

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, on } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -23,20 +23,19 @@ class FakeSessions extends EventEmitter {
 
   cancel({ sessionId }) { this.cancelled.push(sessionId); }
 
-  async prompt({ sessionId, requestId, content }) {
+  async prompt({ sessionId, requestId, mode, content }) {
     if (this.failing.has(sessionId)) throw new Error('недоступна');
-    this.prompts.push({ sessionId, requestId, text: content[0].text });
+    this.prompts.push({ sessionId, requestId, mode, text: content[0].text });
+    if (!this.parked) this.emit('event', sessionId, { type: 'user/message', data: { source: { kind: 'user', rpcId: requestId } } });
   }
 
+  end(sessionId, reason) { this.emit('event', sessionId, { type: 'turn/end', data: { reason } }); }
+
   async* follow({ address }, signal) {
-    yield { type: 'snapshot', records: [] };
-    while (!signal.aborted) {
-      const [sessionId, message] = await new Promise((resolve, reject) => {
-        this.once('failure', (...args) => resolve(args));
-        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
-      });
-      if (sessionId === address.sessionId) yield { type: 'event', event: { type: 'turn/end', data: { reason: { kind: 'error', error: { message } } } } };
-    }
+    const live = on(this, 'event', { signal });
+    const seen = this.parked ? [] : this.prompts.filter(({ sessionId }) => sessionId === address.sessionId);
+    yield { type: 'snapshot', records: seen.map(({ requestId }) => ({ event: { type: 'user/message', data: { source: { rpcId: requestId } } } })) };
+    for await (const [sessionId, event] of live) if (sessionId === address.sessionId) yield { type: 'event', event };
   }
 
   to(sessionId) { return this.prompts.filter((prompt) => prompt.sessionId === sessionId).map(({ text }) => text); }
@@ -47,7 +46,6 @@ class FakeChannel extends EventEmitter {
   steered = [];
   turn = null;
   closed = false;
-  pending = null;
 
   get busy() { return this.turn !== null; }
 
@@ -57,7 +55,7 @@ class FakeChannel extends EventEmitter {
     return this.turn.promise.finally(() => { this.turn = null; });
   }
 
-  async resumePending() { return this.pending; }
+  async resumePending() { this.resumed = true; return null; }
 
   async steer(text) {
     if (this.late) { this.answer('готово'); throw new Error('Нет идущей реплики'); }
@@ -120,6 +118,8 @@ test('задача проходит путь от поручения до ито
   await wait(() => env.sessions.to('главный').length === 2);
   assert.match(env.sessions.to('главный')[1], /✅[^]*всё готово/);
   assert.equal(env.channels[0].closed, true);
+  assert.equal(env.channels[0].interrupted, true);
+  assert.ok(env.sessions.prompts.every(({ mode }) => mode === 'queue'));
   await assert.rejects(env.leader('clodik_send', { text: 'ещё' }), /активной задачи нет/);
 });
 
@@ -146,7 +146,7 @@ test('фоновое сообщение, остановка и отказ clodik
   assert.match(env.sessions.to('ведущий1')[1], /тесты прошли/);
   assert.match(env.sessions.to('ведущий1')[2], /нет сети/);
   assert.match(env.sessions.to('главный')[0], /⚠️[^]*не поднялся/);
-  env.sessions.emit('failure', 'ведущий1', 'лимит модели');
+  env.sessions.end('ведущий1', { kind: 'error', error: { message: 'лимит модели' } });
   await wait(() => env.sessions.to('главный').length === 2);
   assert.match(env.sessions.to('главный')[1], /лимит модели/);
 });
@@ -167,6 +167,7 @@ test('после перезапуска задача продолжается с
   assert.match(second.sessions.to('ведущий1')[1], /перезапускался/);
   assert.equal(second.sessions.created, 1);
   assert.equal(second.channels.length, 1);
+  assert.equal(second.channels[0].resumed, true);
   assert.equal(new Set(second.sessions.prompts.map(({ requestId }) => requestId)).size, second.sessions.prompts.length);
 });
 
@@ -197,4 +198,110 @@ test('ошибочные параметры объясняются модели'
   await assert.rejects(env.main('task_create', { title: 'x' }), /cwd, instructions/);
   await assert.rejects(env.main('task_create', { title: 'x', cwd: '/нет/такой', instructions: 'y' }), /Нет папки/);
   await assert.rejects(env.leader('progress', { text: 'x' }, 'чужая'), /активной задачи нет/);
+});
+
+test('реплика, застрявшая в очереди главного до сбоя, будит его после перезапуска', async (t) => {
+  const first = setup(t);
+  await first.begin();
+  first.sessions.parked = true;
+  await first.leader('ask_owner', { text: 'важно', quote_clodik: false });
+  await wait(() => first.sessions.to('главный').length === 1);
+  await first.close();
+
+  const second = setup(t, first.root, first.sessions);
+  second.tasks.start();
+  second.tasks.mainReady();
+  await wait(() => second.sessions.to('главный').length === 2);
+  assert.match(second.sessions.to('главный')[1], /не успел обработать/);
+  for (const { requestId } of second.sessions.prompts) second.tasks.seenByMain(requestId.replace('event-', ''));
+  await second.close();
+
+  const third = setup(t, first.root, first.sessions);
+  third.tasks.mainReady();
+  assert.equal(third.store.newEvents().length, 0);
+});
+
+test('повтор доставки идёт с тем же requestId', async (t) => {
+  const env = setup(t);
+  await env.begin();
+  const { prompt } = env.sessions;
+  const ids = [];
+  env.sessions.prompt = async function lost(request) {
+    ids.push(request.requestId);
+    if (ids.length === 1) throw new Error('ответ потерян');
+    return prompt.call(this, request);
+  };
+  await env.leader('ask_owner', { text: 'x', quote_clodik: false });
+  await wait(() => env.sessions.to('главный').length === 1);
+  assert.equal(ids.length, 2);
+  assert.equal(ids[0], ids[1]);
+});
+
+test('замолчавшего ведущего плагин сначала спрашивает, потом сообщает владельцу', async (t) => {
+  const env = setup(t);
+  const task = await env.begin();
+  const finish = () => env.sessions.end('ведущий1', { kind: 'completed' });
+  await env.leader('clodik_send', { text: 'раз' });
+  finish();
+  env.channels[0].answer('готово');
+  await wait(() => env.sessions.to('ведущий1').length === 2);
+  finish();
+  await wait(() => env.sessions.to('ведущий1').length === 3);
+  assert.match(env.sessions.to('ведущий1')[2], /Сделай следующий шаг/);
+  finish();
+  await wait(() => env.sessions.to('главный').length === 1);
+  assert.match(env.sessions.to('главный')[0], /может стоять/);
+
+  await env.leader('ask_owner', { text: 'как быть?', quote_clodik: false });
+  finish();
+  for (const kind of ['blocked', 'max-tokens']) env.sessions.end('ведущий1', { kind });
+  await wait(() => env.sessions.to('главный').length === 4);
+  assert.equal(env.sessions.to('ведущий1').length, 3);
+  assert.match(env.sessions.to('главный')[2], /в архиве/);
+  await env.main('task_message', { task: task.id, text: 'так' });
+  assert.equal(env.store.task(task.id).waits_owner, 0);
+});
+
+test('в вопрос попадают слова clodik, которые ведущий прочитал, а не последние', async (t) => {
+  const env = setup(t);
+  await env.begin();
+  await assert.rejects(env.leader('ask_owner', { text: '?', quote_clodik: true }), /приложить нечего/);
+  await env.leader('clodik_send', { text: 'раз' });
+  env.channels[0].answer('Нужен push?');
+  await wait(() => env.sessions.to('ведущий1').length === 2 && !env.store.leaderHasUnseen(env.store.activeTasks()[0].id));
+  env.sessions.parked = true;
+  env.channels[0].emit('message', 'тесты прошли');
+  await wait(() => env.sessions.to('ведущий1').length === 3);
+  await env.leader('ask_owner', { text: 'Разрешаешь?', quote_clodik: true });
+  await wait(() => env.sessions.to('главный').length === 1);
+  assert.match(env.sessions.to('главный')[0], /Нужен push\?$/);
+});
+
+test('после паузы ведущие продолжают сами', async (t) => {
+  const env = setup(t);
+  await env.begin();
+  env.tasks.paused = true;
+  env.tasks.paused = false;
+  env.tasks.paused = false;
+  await wait(() => env.sessions.to('ведущий1').length === 2);
+  assert.match(env.sessions.to('ведущий1')[1], /снова разрешил/);
+  assert.equal(env.store.newEvents().length, 0);
+});
+
+test('закрытая задача ведущего не будит', async (t) => {
+  const env = setup(t);
+  const task = await env.begin();
+  env.sessions.failing.add('ведущий1');
+  await env.main('task_message', { task: task.id, text: 'поздно' });
+  await env.main('task_stop', { task: task.id });
+  env.sessions.failing.clear();
+  await wait(() => env.store.newEvents().length === 0);
+  assert.equal(env.sessions.to('ведущий1').length, 1);
+});
+
+test('у обеих ролей только перечисленные инструменты', () => {
+  const patch = fs.readFileSync(new URL('../cordis.patch.yml', import.meta.url), 'utf8');
+  const allowed = [...patch.matchAll(/allow: \[(.*)\]/g)].map(([, names]) => names.split(', '));
+  const own = (role) => toolsFor(role, {}).map(({ name }) => name);
+  assert.deepEqual(allowed, [[...own('main'), 'ask_user_question', 'web_search', 'web_fetch'], own('leader')]);
 });

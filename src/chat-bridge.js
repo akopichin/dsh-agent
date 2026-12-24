@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { OwnerQuestions } from './owner-questions.js';
-import { EVENT_REQUEST } from './tasks.js';
+import { eventIdOf } from './tasks.js';
 
 const TELEGRAM_REQUEST = /^tg-\d+-(\d+)$/;
 const MAIN_PRESET = 'dsh-agent-main';
@@ -28,6 +28,7 @@ export class ChatBridge {
   #save;
   #cwd;
   #commands;
+  #tasks;
   #log;
   #retryDelayMs;
   #questions;
@@ -37,9 +38,10 @@ export class ChatBridge {
 
   /**
    * state: содержимое EMPTY_CHAT, save(state) записывает его на диск.
+   * tasks: получает seenByMain(id реплики) и mainReady().
    * commands: { '/имя': () => текст ответа }, работают без модели.
    */
-  constructor({ sessions, telegram, state, save, cwd, commands = {}, log = () => {}, retryDelayMs = 2000 }) {
+  constructor({ sessions, telegram, state, save, cwd, commands = {}, tasks, log = () => {}, retryDelayMs = 2000 }) {
     this.#sessions = sessions;
     this.#telegram = telegram;
     this.#questions = new OwnerQuestions(telegram);
@@ -47,6 +49,7 @@ export class ChatBridge {
     this.#save = save;
     this.#cwd = cwd;
     this.#commands = commands;
+    this.#tasks = tasks;
     this.#log = log;
     this.#retryDelayMs = retryDelayMs;
   }
@@ -182,6 +185,7 @@ export class ChatBridge {
     const lastTurn = events.findLast(({ type }) => type === 'turn/start' || type === 'turn/end');
     // Без него ответ длиннее страницы, и прежнее состояние верно.
     if (lastTurn) this.#setBusy(lastTurn.type === 'turn/start');
+    this.#tasks?.mainReady();
   }
 
   async #deliver(event, signal) {
@@ -201,9 +205,10 @@ export class ChatBridge {
   async #showUserMessage({ source, content }, signal) {
     // Остальные источники: служебный контекст DSH, владелец его не писал.
     if (source?.kind !== 'user') return;
+    if (eventIdOf(source)) this.#tasks?.seenByMain(eventIdOf(source));
     const fromTelegram = TELEGRAM_REQUEST.exec(source.rpcId ?? '');
     if (fromTelegram) await this.#telegram.react(Number(fromTelegram[1]));
-    else if (source.rpcId?.startsWith(EVENT_REQUEST)) await this.#sendText(textOf(content), signal);
+    else if (eventIdOf(source)) await this.#sendText(textOf(content), signal);
     else await this.#sendText(`🖥 ${textOf(content) || '(вложение)'}`, signal);
   }
 

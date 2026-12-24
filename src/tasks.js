@@ -4,8 +4,18 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const LEADER_PRESET = 'dsh-agent-leader';
-/** По этому началу requestId чат узнаёт реплики плагина. */
-export const EVENT_REQUEST = 'event-';
+const EVENT_REQUEST = /^event-(.+)$/;
+const SESSION_PAGE = 50;
+
+/** Id реплики плагина по источнику user/message, undefined для остальных. */
+export const eventIdOf = (source) => EVENT_REQUEST.exec(source?.rpcId ?? '')?.[1];
+
+/** Ведущий закончил ответ не по своей воле. Прерывание владельцем сюда не входит. */
+const LEADER_FAILURES = {
+  error: ({ error }) => error.message,
+  blocked: () => 'DSH не принимает реплики, возможно, разговор ведущего в архиве',
+  'max-tokens': () => 'ответ обрезан, модель дошла до предела длины',
+};
 
 /** Задачи: у каждой свой ведущий (сессия DSH) и свой clodik (канал ACP). */
 export class Tasks {
@@ -17,10 +27,12 @@ export class Tasks {
   #log;
   #retryDelayMs;
   #stop = new AbortController();
-  /** id задачи → { channel, turn, watch }. */
+  /** id задачи → { channel, turn, watch, watching, silent }. silent: сколько раз подряд ведущий закончил ответ и ничего не ждёт. */
   #workers = new Map();
   #delivering = false;
   #delivery = Promise.resolve();
+  /** Реплики, оставшиеся в очереди главного с прошлого запуска. */
+  #leftInMain;
 
   /** mainSession() возвращает id сессии главного, openChannel({ id, cwd }) создаёт канал до clodik. */
   constructor({ store, sessions, mainSession, root, openChannel, log = () => {}, retryDelayMs = 5000 }) {
@@ -31,6 +43,22 @@ export class Tasks {
     this.#openChannel = openChannel;
     this.#log = log;
     this.#retryDelayMs = retryDelayMs;
+    this.#leftInMain = store.sentToMain();
+  }
+
+  /** Главный взял реплику в работу. */
+  seenByMain(eventId) {
+    this.#store.markSeen(eventId);
+  }
+
+  /** Журнал главного прочитан. Оставшееся в его очереди DSH сам не начнёт, пока не придёт новая реплика. */
+  mainReady() {
+    const queued = new Set(this.#store.sentToMain());
+    const stuck = this.#leftInMain.some((id) => queued.has(id));
+    this.#leftInMain = [];
+    if (!stuck) return;
+    this.#store.addEvent(null, 'main', 'DSH перезапускался, выше сообщения, которые ты не успел обработать.');
+    this.#deliver();
   }
 
   /** Поднимает задачи, которые шли до перезапуска DSH. */
@@ -72,7 +100,9 @@ export class Tasks {
   }
 
   message(id, text) {
-    this.#notify(this.#active(this.#store.task(id)), 'leader', `[от главного]\n\n${text}`);
+    const task = this.#active(this.#store.task(id));
+    this.#store.setWaitsOwner(task.id, false);
+    this.#notify(task, 'leader', `[от главного]\n\n${text}`);
   }
 
   stop(id) {
@@ -90,9 +120,12 @@ export class Tasks {
     fs.writeFileSync(path.join(this.#dir(task), 'progress.md'), `${text}\n`);
   }
 
-  /** Вопрос владельцу. Слова clodik плагин прикладывает сам, чтобы модель их не пересказала. */
+  /** Вопрос владельцу. Прочитанные ведущим слова clodik плагин прикладывает сам, чтобы модель их не пересказала. */
   askOwner(task, { text, quoteClodik }) {
-    const quote = quoteClodik ? `\n\nСлова clodik дословно:\n\n${this.#read(task, 'clodik.md')}` : '';
+    const words = quoteClodik && this.#store.lastSeenClodik(task.id);
+    if (words === undefined) throw new Error('clodik ещё ничего не писал, приложить нечего');
+    const quote = words ? `\n\nСлова clodik дословно:\n\n${words}` : '';
+    this.#store.setWaitsOwner(task.id, true);
     this.#notify(task, 'main', `❓ Вопрос по задаче «${task.title}» (${task.id})\n\n${text}${quote}`);
   }
 
@@ -122,7 +155,10 @@ export class Tasks {
   }
 
   set paused(value) {
+    if (this.paused === value) return;
     this.#store.paused = value;
+    if (value) return;
+    for (const task of this.#store.activeTasks()) this.#notify(task, 'leader', 'Владелец снова разрешил поручения. Если тебе отказали из-за паузы, повтори и продолжай.');
   }
 
   #refuseWhenPaused() {
@@ -138,7 +174,7 @@ export class Tasks {
     const existing = this.#workers.get(task.id);
     if (existing) return existing;
     const channel = this.#openChannel({ id: task.id, cwd: task.cwd });
-    const worker = { channel, turn: null, watch: new AbortController() };
+    const worker = { channel, turn: null, watch: new AbortController(), watching: null, silent: 0 };
     channel.on('message', (text) => this.#fromClodik(task, 'сообщение после фоновой команды', text));
     channel.on('stopped', (reason) => this.#notify(task, 'leader', `[clodik остановился: ${reason}]\n\nЕго фоновые команды могли погибнуть. Попроси его проверить состояние и продолжить.`));
     this.#workers.set(task.id, worker);
@@ -160,8 +196,7 @@ export class Tasks {
   }
 
   #fromClodik(task, kind, text) {
-    fs.writeFileSync(path.join(this.#dir(task), 'clodik.md'), text);
-    this.#notify(task, 'leader', `[clodik, ${kind}]\n\n${text}`);
+    this.#notify(task, 'leader', `[clodik, ${kind}]\n\n${text}`, text);
   }
 
   #end(task, status) {
@@ -173,8 +208,8 @@ export class Tasks {
     worker?.channel.close().catch((error) => this.#log(`канал ${task.id}: ${error.message}`));
   }
 
-  #notify(task, target, text) {
-    this.#store.addEvent(task.id, target, text);
+  #notify(task, target, text, clodik) {
+    this.#store.addEvent(task.id, target, text, clodik);
     this.#deliver();
   }
 
@@ -190,12 +225,12 @@ export class Tasks {
     while (!signal.aborted) {
       const failed = new Set();
       let sent = 0;
-      for (const event of this.#store.pendingEvents()) {
+      for (const event of this.#store.newEvents()) {
         const session = event.target === 'main' ? 'main' : event.task;
         if (failed.has(session)) continue;
         try {
           await this.#send(event, signal);
-          this.#store.markDelivered(event.id);
+          this.#store.markSent(event.id);
           sent += 1;
         } catch (error) {
           if (signal.aborted) return;
@@ -215,9 +250,11 @@ export class Tasks {
   /** Повтор с тем же requestId DSH отбрасывает, поэтому после сбоя реплика не задвоится. */
   async #send({ id, task, target, text }, signal) {
     const sessionId = target === 'main' ? this.#mainSession() : await this.#leader(this.#store.task(task));
+    // Пока создавалась сессия, задачу могли закрыть.
+    if (target === 'leader' && this.#store.task(task).status !== 'active') return;
     if (!sessionId) throw new Error('сессия ещё не создана');
     await this.#sessions.prompt({
-      sessionId, requestId: `${EVENT_REQUEST}${id}`, mode: 'queue', content: [{ type: 'text', text }],
+      sessionId, requestId: `event-${id}`, mode: 'queue', content: [{ type: 'text', text }],
     }, signal);
   }
 
@@ -228,24 +265,47 @@ export class Tasks {
       this.#store.setLeader(task.id, leader);
       await this.#sessions.rename({ sessionId: leader, title: `Задача: ${task.title}` }).catch(() => {});
     }
+    if (this.#store.task(task.id).status !== 'active') return leader;
     const worker = this.#worker(task);
-    if (!worker.watching) worker.watching = this.#watchLeader(task, leader, worker.watch.signal);
+    worker.watching ??= this.#watchLeader(task, leader, worker);
     return leader;
   }
 
-  /** Сбой модели ведущего иначе никто бы не заметил: задача молча встала бы. */
-  async #watchLeader(task, sessionId, watch) {
-    const signal = AbortSignal.any([watch, this.#stop.signal]);
+  /** Следит, чтобы задача не встала молча. */
+  async #watchLeader(task, sessionId, worker) {
+    const signal = AbortSignal.any([worker.watch.signal, this.#stop.signal]);
+    const address = { kind: 'session', sessionId };
     while (!signal.aborted) {
       try {
-        for await (const { type, event } of this.#sessions.follow({ address: { kind: 'session', sessionId }, maxMessages: 1 }, signal)) {
-          if (type !== 'event' || event.type !== 'turn/end' || event.data.reason.kind !== 'error') continue;
-          this.#notify(task, 'main', `⚠️ Ведущий задачи «${task.title}» (${task.id}) не смог ответить: ${event.data.reason.error.message}`);
+        for await (const frame of this.#sessions.follow({ address, maxMessages: SESSION_PAGE }, signal)) {
+          const events = frame.type === 'snapshot' ? frame.records.map(({ event }) => event) : [frame.event];
+          for (const { type, data } of events) {
+            const eventId = type === 'user/message' && eventIdOf(data.source);
+            if (eventId) this.#store.markSeen(eventId);
+            else if (type === 'turn/end' && frame.type === 'event') this.#leaderFinished(task, worker, data.reason);
+          }
         }
       } catch (error) {
         if (!signal.aborted) this.#log(`ведущий ${task.id}: ${error.message}`);
       }
       await sleep(this.#retryDelayMs, undefined, { signal }).catch(() => {});
+    }
+  }
+
+  #leaderFinished(task, worker, reason) {
+    const failure = LEADER_FAILURES[reason.kind]?.(reason);
+    if (failure) {
+      this.#notify(task, 'main', `⚠️ Ведущий задачи «${task.title}» (${task.id}) не смог ответить: ${failure}`);
+      return;
+    }
+    const { status, waits_owner: waitsOwner } = this.#store.task(task.id);
+    const waiting = worker.channel.busy || waitsOwner || this.paused || this.#store.leaderHasUnseen(task.id);
+    if (reason.kind !== 'completed' || status !== 'active') return;
+    worker.silent = waiting ? 0 : worker.silent + 1;
+    if (worker.silent === 1) {
+      this.#notify(task, 'leader', 'Ты закончил ответ, но clodik сейчас не работает и вопроса владельцу нет. Сделай следующий шаг: clodik_send, ask_owner или task_finish. Если ждёшь фоновую команду clodik, запиши это в progress.');
+    } else if (worker.silent === 2) {
+      this.#notify(task, 'main', `⚠️ Задача «${task.title}» (${task.id}) может стоять: ведущий ничего не поручил и не спросил.\n\n${this.#read(task, 'progress.md')}`);
     }
   }
 
