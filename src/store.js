@@ -10,12 +10,22 @@ const SCHEMA = `
     id TEXT PRIMARY KEY, task TEXT REFERENCES tasks(id), target TEXT NOT NULL, text TEXT NOT NULL,
     clodik TEXT, state TEXT NOT NULL DEFAULT 'new'
   );
+  CREATE TABLE IF NOT EXISTS commands (
+    id TEXT PRIMARY KEY, task TEXT NOT NULL REFERENCES tasks(id), repo TEXT NOT NULL, folder TEXT NOT NULL, command TEXT NOT NULL,
+    plan TEXT NOT NULL, question TEXT NOT NULL, state TEXT NOT NULL, asked_at INTEGER NOT NULL, reminded INTEGER NOT NULL DEFAULT 0, message INTEGER
+  );
+  CREATE TABLE IF NOT EXISTS grants (
+    id TEXT PRIMARY KEY, task TEXT REFERENCES tasks(id), repo TEXT NOT NULL, actions TEXT NOT NULL, command TEXT,
+    question TEXT NOT NULL, state TEXT NOT NULL, message INTEGER
+  );
   CREATE TABLE IF NOT EXISTS flags (name TEXT PRIMARY KEY);
 `;
 
 /**
  * Задачи и реплики для главного (main) и ведущих (leader).
  * Состояния реплики: new, sent (лежит в очереди сессии DSH), seen (сессия взяла её в работу).
+ * Состояния команды для Mac: waiting (ждёт кнопки), running, done, failed, rejected, unclear (сбой посреди выполнения).
+ * Договорённость: waiting, active, closed. task пуст у постоянной, command задан у «всегда разрешать такую».
  * clodik: дословные слова clodik, если реплика их принесла.
  */
 export class Store {
@@ -103,6 +113,64 @@ export class Store {
     return this.#get("SELECT clodik FROM events WHERE task = ? AND clodik IS NOT NULL AND state = 'seen' ORDER BY rowid DESC", task)?.clodik;
   }
 
+  addCommand({ task, repo, folder, command, plan, question, state }) {
+    const id = randomUUID().slice(0, 8);
+    this.#run(
+      'INSERT INTO commands (id, task, repo, folder, command, plan, question, state, asked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      id, task, repo, folder, command, JSON.stringify(plan), question, state, Date.now(),
+    );
+    return this.command(id);
+  }
+
+  command(id) {
+    return this.#command(this.#get('SELECT * FROM commands WHERE id = ?', id));
+  }
+
+  commandsIn(state) {
+    return this.#all('SELECT * FROM commands WHERE state = ? ORDER BY rowid', state).map((row) => this.#command(row));
+  }
+
+  /** true, если команда была в состоянии from: второе нажатие кнопки ничего не меняет. */
+  moveCommand(id, from, to) {
+    return this.#db.prepare('UPDATE commands SET state = ? WHERE id = ? AND state = ?').run(to, id, from).changes === 1;
+  }
+
+  markReminded(id) {
+    this.#run('UPDATE commands SET reminded = 1 WHERE id = ?', id);
+  }
+
+  /** actions: список действий. */
+  addGrant({ task = null, repo, actions, command = null, question = '', state }) {
+    const id = randomUUID().slice(0, 8);
+    this.#run('INSERT INTO grants (id, task, repo, actions, command, question, state) VALUES (?, ?, ?, ?, ?, ?, ?)', id, task, repo, JSON.stringify(actions), command, question, state);
+    return this.grant(id);
+  }
+
+  grant(id) {
+    return this.#grant(this.#get('SELECT * FROM grants WHERE id = ?', id));
+  }
+
+  grantsIn(state) {
+    return this.#all('SELECT * FROM grants WHERE state = ? ORDER BY rowid', state).map((row) => this.#grant(row));
+  }
+
+  /** Сообщение Telegram с кнопками под вопросом. */
+  setMessage(id, message) {
+    this.#run('UPDATE commands SET message = ? WHERE id = ?', message, id);
+    this.#run('UPDATE grants SET message = ? WHERE id = ?', message, id);
+  }
+
+  moveGrant(id, from, to) {
+    return this.#db.prepare('UPDATE grants SET state = ? WHERE id = ? AND state = ?').run(to, id, from).changes === 1;
+  }
+
+  isGranted({ task, repo, action, command }) {
+    return this.#get(
+      "SELECT id FROM grants WHERE state = 'active' AND repo = ? AND (task IS NULL OR task = ?) AND EXISTS (SELECT 1 FROM json_each(actions) WHERE value = ?) AND (command IS NULL OR command = ?)",
+      repo, task, action, command,
+    ) !== undefined;
+  }
+
   get paused() {
     return this.#get("SELECT name FROM flags WHERE name = 'paused'") !== undefined;
   }
@@ -114,6 +182,10 @@ export class Store {
   close() {
     this.#db.close();
   }
+
+  #grant(row) { return row && { ...row, actions: JSON.parse(row.actions) }; }
+
+  #command(row) { return row && { ...row, plan: JSON.parse(row.plan) }; }
 
   #run(sql, ...values) { this.#db.prepare(sql).run(...values); }
 
