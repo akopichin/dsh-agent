@@ -50,6 +50,10 @@ async function prompt(id, { sessionId, prompt: blocks }) {
   save(sessionId, session);
   const done = (stopReason = 'end_turn') => send({ id, result: { stopReason } });
 
+  if (flag('cancel-unsaved')) {
+    fs.rmSync(file(sessionId));
+    return done('cancelled');
+  }
   if (text.startsWith('умри')) process.kill(process.pid, 'SIGKILL');
   if (text.startsWith('ошибка')) return send({ id, error: { code: -32000, message: 'Authentication required' } });
   if (text.startsWith('claude умер')) {
@@ -75,6 +79,24 @@ async function prompt(id, { sessionId, prompt: blocks }) {
     return send({ id,
       result: { stopReason: 'end_turn',
         _meta: { jetbrains: { air: { version: 1, sessionFailure: { severity: 'error', title: 'лимит исчерпан', actions: [] } } } } } });
+  }
+  if (text.startsWith('итог без сети')) {
+    done();
+    const _meta = { jetbrains: { air: { version: 1, sessionFailure: { severity: 'error', title: 'нет сети', actions: ['retry'] } } } };
+    return send({ method: 'session/update', params: { sessionId, update: { sessionUpdate: 'session_info_update', _meta } } });
+  }
+  if (text.startsWith('начало фона')) {
+    done();
+    return say(sessionId, 'фон ');
+  }
+  if (text.startsWith('конец фона')) {
+    say(sessionId, 'закончен');
+    send({ method: 'session/update',
+      params: { sessionId, update: { sessionUpdate: 'usage_update', _meta: { '_claude/origin': { kind: 'task-notification' } } } } });
+    say(sessionId, 'ответ');
+    send({ method: 'session/update',
+      params: { sessionId, update: { sessionUpdate: 'usage_update', _meta: { '_claude/origin': { kind: 'human' } } } } });
+    return done();
   }
   if (text.startsWith('фон')) {
     done();

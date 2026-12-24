@@ -20,6 +20,9 @@ const CLIENT_CAPABILITIES = {
 const AUTH_REQUIRED = -32000;
 const NOT_FOUND = -32002;
 
+// С первого из них сессия Claude уже записана на диск.
+const WORK_UPDATES = new Set(['agent_message_chunk', 'agent_thought_chunk', 'tool_call']);
+
 const MAX_FAILURES = 3;
 // Процесс, проживший столько, поднялся удачно: его обрыв начинает счёт неудач заново.
 const STABLE_MS = 10 * 60 * 1000;
@@ -100,9 +103,9 @@ export class ClodikChannel extends EventEmitter {
   }
 
   interrupt() {
-    if (!this.busy) return;
-    this.#turn.stop.abort();
-    if (this.#turn.prompting) this.#connection.notify('session/cancel', { sessionId: this.sessionId });
+    this.#turn?.stop.abort();
+    const backgroundOnly = !this.busy && this.connected;
+    if (this.#turn?.prompting || backgroundOnly) this.#connection.notify('session/cancel', { sessionId: this.sessionId });
   }
 
   /** Незаконченная реплика остаётся в состоянии, её доведёт resumePending следующего канала. */
@@ -115,7 +118,6 @@ export class ClodikChannel extends EventEmitter {
   }
 
   async #runTurn() {
-    this.#finishBackground();
     this.#turn = { text: '', prompting: false, waiting: false, stop: new AbortController() };
     try {
       const answer = await this.#promptUntilAnswered();
@@ -161,6 +163,7 @@ export class ClodikChannel extends EventEmitter {
   /** Отдаёт агенту поручение. null, если Claude недоступен и поручение надо повторить позже. */
   async #prompt() {
     const turn = this.#turn;
+    if (turn.stop.signal.aborted) return { text: '', stopReason: 'cancelled' };
     const { pendingTurn, pendingSent } = this.#state;
     this.#save({ pendingSent: true });
     turn.text = '';
@@ -170,15 +173,14 @@ export class ClodikChannel extends EventEmitter {
         sessionId: this.sessionId, prompt: textBlocks(pendingSent ? recovery(pendingTurn) : pendingTurn),
       });
       const failure = sessionFailure(result);
-      if (failure?.actions.includes('new_session')) throw new ConnectionLost(failure.title);
+      if (failure?.category === 'connection') throw new ConnectionLost(failure.title);
       if (failure?.actions.includes('retry')) {
         this.#reportWaiting(failure);
         return null;
       }
       if (failure) throw new Error(failure.title);
       // Так адаптер отвечает и на остановку контейнера.
-      if (result.stopReason === 'cancelled' && !turn.stop.signal.aborted) throw new ConnectionLost('агента остановили');
-      this.#save({ sessionUsed: true });
+      if (result.stopReason === 'cancelled' && (this.#closed || !turn.stop.signal.aborted)) throw new ConnectionLost('агента остановили');
       return { text: turn.text, stopReason: result.stopReason };
     } catch (error) {
       // Агент отказал на саму реплику: повторять её незачем.
@@ -216,9 +218,10 @@ export class ClodikChannel extends EventEmitter {
     connection.onRequest = answerAgent;
     connection.on('notification', (method, params) => this.#receive(method, params));
     connection.on('closed', () => {
-      if (!this.busy && !this.#closed) this.emit('stopped');
+      if (!this.busy && !this.#closed) this.emit('stopped', 'контейнер остановлен');
     });
     this.#connection = connection;
+    this.#finishBackground();
 
     // Прерывание и срок закрывают процесс, и ожидающий запрос падает как при обрыве.
     const { signal } = this.#turn.stop;
@@ -266,16 +269,22 @@ export class ClodikChannel extends EventEmitter {
     const { update } = params;
     this.#dir.log({ type: 'update', update });
     const failure = sessionFailure(update);
-    if (failure) this.#reportWaiting(failure);
+    // Вне реплики повторить некому: о сдавшемся Claude узнаёт владелец канала.
+    if (failure?.severity === 'error' && !this.busy) this.emit('stopped', failure.title);
+    else if (failure) this.#reportWaiting(failure);
+    if (WORK_UPDATES.has(update.sessionUpdate) && !this.#state.sessionUsed) this.#save({ sessionUsed: true });
     if (this.#turn) this.#turn.text = extendAnswer(this.#turn.text, update);
     else this.#background = extendAnswer(this.#background, update);
-    if (update._meta?.['_claude/origin']) this.#finishBackground();
+    const origin = update._meta?.['_claude/origin']?.kind;
+    if (origin !== undefined && origin !== 'human') this.#finishBackground();
     this.emit('update', update);
   }
 
   #finishBackground() {
-    const text = this.#background.trim();
+    // Новая реплика могла прийти раньше, чем Claude дописал: начало текста здесь, хвост в ней.
+    const text = (this.#background + (this.#turn?.text ?? '')).trim();
     this.#background = '';
+    if (this.#turn) this.#turn.text = '';
     if (text === '') return;
     this.#dir.writeAnswer(text);
     this.#dir.log({ type: 'message', text });

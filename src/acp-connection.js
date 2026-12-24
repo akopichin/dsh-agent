@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import { setImmediate as nextTick } from 'node:timers/promises';
 
 const METHOD_NOT_FOUND = -32601;
 
@@ -25,6 +26,7 @@ export class AcpConnection extends EventEmitter {
   #lastId = 0;
   #pending = new Map();
   #tail = '';
+  #received = Promise.resolve();
 
   constructor({ command: [program, ...args], cwd, env, stderr }) {
     super();
@@ -33,10 +35,11 @@ export class AcpConnection extends EventEmitter {
     // Запись в умерший процесс: о самой смерти сообщит событие close.
     this.#child.stdin.on('error', () => {});
     this.#exited = new Promise((resolve) => {
-      const finish = (reason) => {
+      // Сначала разбираем всё, что агент успел написать перед смертью.
+      const finish = (reason) => this.#received.then(() => {
         this.#lose(reason);
         resolve();
-      };
+      });
       this.#child.on('error', (error) => finish(`агент не запустился: ${error.message}`));
       this.#child.on('close', (code, signal) => finish(`агент завершился (${signal ?? `код ${code}`})`));
     });
@@ -81,16 +84,18 @@ export class AcpConnection extends EventEmitter {
     this.#tail = lines.pop();
     for (const line of lines) {
       const message = parse(line);
-      if (message) this.#receive(message);
+      if (message) this.#received = this.#received.then(() => this.#receive(message));
     }
   }
 
-  #receive({ id, method, params, result, error }) {
+  async #receive({ id, method, params, result, error }) {
     if (method === undefined) {
       const waiting = this.#pending.get(id);
       this.#pending.delete(id);
       if (error) waiting?.reject(new AcpError(error));
       else waiting?.resolve(result);
+      // Кто ждал ответ, должен закончить с ним раньше, чем придёт следующее сообщение.
+      await nextTick();
     } else if (id === undefined) {
       this.emit('notification', method, params);
     } else {

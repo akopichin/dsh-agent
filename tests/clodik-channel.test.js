@@ -302,3 +302,57 @@ test('сообщение после фоновой команды доходит
   assert.deepEqual(messages, ['фон закончен']);
   assert.equal(env.file('answer.md'), 'фон закончен');
 });
+
+test('реплика во время фонового ответа не смешивается с ним', async (t) => {
+  const channel = setup(t).open();
+  const messages = [];
+  channel.on('message', (text) => messages.push(text));
+  let updates = 0;
+  channel.on('update', () => { updates += 1; });
+  await channel.ask('начало фона');
+  await until(() => updates === 1);
+  assert.equal((await channel.ask('конец фона')).text, 'ответ');
+  assert.deepEqual(messages, ['фон закончен']);
+});
+
+test('Claude, сдавшийся вне реплики, не пропадает молча', async (t) => {
+  const channel = setup(t).open();
+  const stopped = new Promise((resolve) => { channel.once('stopped', resolve); });
+  await channel.ask('итог без сети');
+  assert.equal(await stopped, 'нет сети');
+});
+
+test('отмена до записи сессии на диск не ломает id', async (t) => {
+  const env = setup(t);
+  const first = env.open();
+  fs.writeFileSync(path.join(env.store, 'slow'), '');
+  fs.writeFileSync(path.join(env.store, 'cancel-unsaved'), '');
+  const answer = first.ask('раз');
+  await until(() => env.state().pendingSent);
+  first.interrupt();
+  assert.equal((await answer).stopReason, 'cancelled');
+  await first.close();
+  fs.rmSync(path.join(env.store, 'cancel-unsaved'));
+  assert.match((await env.open().ask('два')).text, /реплик: 1/);
+});
+
+test('отмена сразу за репликой не пускает её к агенту', async (t) => {
+  const env = setup(t);
+  const channel = env.open();
+  await channel.ask('раз');
+  const answer = channel.ask('не надо');
+  channel.interrupt();
+  assert.equal((await answer).stopReason, 'cancelled');
+  assert.deepEqual(env.session(channel.sessionId).prompts, ['раз']);
+});
+
+test('закрытие вместе с остановкой контейнера не теряет реплику', async (t) => {
+  const env = setup(t);
+  const channel = env.open();
+  const answer = assert.rejects(channel.ask('жди'), /Канал закрыт/);
+  await until(() => env.session(channel.sessionId).prompts.length === 1);
+  process.kill(env.starts()[0], 'SIGTERM');
+  await channel.close();
+  await answer;
+  assert.equal(env.state().pendingTurn, 'жди');
+});
