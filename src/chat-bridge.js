@@ -3,7 +3,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { OwnerQuestions } from './owner-questions.js';
 import { eventIdOf } from './tasks.js';
 
-const TELEGRAM_REQUEST = /^tg-\d+-(\d+)$/;
+const TELEGRAM_REQUEST = /^tg-/;
 const HOST_BUTTON = /^host:([\da-f]+):(\w+)$/;
 const MAIN_PRESET = 'dsh-agent-main';
 // Telegram гасит «печатает…» через 5 секунд.
@@ -135,6 +135,8 @@ export class ChatBridge {
   }
 
   async #receive(updateId, message, signal) {
+    // Сразу и без ожидания: пока помощник занят, сообщение может долго стоять в очереди DSH.
+    this.#telegram.react(message.message_id);
     const { text } = message;
     const image = imageOf(message);
     if (image) return this.#receiveImage(updateId, message, image, signal);
@@ -147,7 +149,7 @@ export class ChatBridge {
     if (text === '/heal' && !this.#busy) return this.#telegram.send('Сейчас нечего прерывать.', signal);
     // О прерванном ответе сообщит само событие turn/end.
     if (text === '/heal') return this.#sessions.cancel({ sessionId: this.#state.sessionId });
-    if (this.#questions.takeText(message)) return this.#telegram.react(message.message_id);
+    if (this.#questions.takeText(message)) return undefined;
     return this.#prompt(`tg-${updateId}-${message.message_id}`, [{ type: 'text', text }], signal);
   }
 
@@ -176,7 +178,7 @@ export class ChatBridge {
     }
     if (text === '') return this.#telegram.send('В голосовом не слышно речи.', signal);
     await this.#telegram.send(`🎤 ${text}`, signal, { plain: true });
-    if (this.#questions.takeText({ ...message, text })) return this.#telegram.react(message.message_id);
+    if (this.#questions.takeText({ ...message, text })) return undefined;
     const content = [{ type: 'text', text }];
     if (message.caption) content.push({ type: 'text', text: message.caption });
     return this.#prompt(`tg-${updateId}-${message.message_id}`, content, signal);
@@ -258,9 +260,9 @@ export class ChatBridge {
     // Остальные источники: служебный контекст DSH, владелец его не писал.
     if (source?.kind !== 'user') return;
     if (eventIdOf(source)) this.#tasks?.seenByMain(eventIdOf(source));
-    const fromTelegram = TELEGRAM_REQUEST.exec(source.rpcId ?? '');
-    if (fromTelegram) await this.#telegram.react(Number(fromTelegram[1]));
-    else if (eventIdOf(source)) await this.#sendText(textOf(content), signal);
+    // Владелец уже видит своё сообщение в Telegram.
+    if (TELEGRAM_REQUEST.test(source.rpcId ?? '')) return;
+    if (eventIdOf(source)) await this.#sendText(textOf(content), signal);
     else await this.#sendText(`🖥 ${textOf(content) || '(вложение)'}`, signal);
   }
 

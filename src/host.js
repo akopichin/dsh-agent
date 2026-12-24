@@ -60,7 +60,13 @@ export class Host {
   start() {
     for (const command of this.#store.commandsIn('running')) this.#track(this.#recover(command));
     for (const question of this.#waiting()) if (question.message === null) this.#track(this.#show(question));
-    this.#reminder = setInterval(() => this.remind(), REMIND_CHECK_MS);
+    this.#reminder = setInterval(() => {
+      try {
+        this.remind();
+      } catch (error) {
+        this.#log(`напоминание: ${error.message}`);
+      }
+    }, REMIND_CHECK_MS);
     this.#reminder.unref();
   }
 
@@ -72,20 +78,31 @@ export class Host {
 
   /** Задача ждёт команду или кнопку. */
   busy(taskId) {
-    return ['waiting', 'running'].some((state) => this.#store.commandsIn(state).some(({ task }) => task === taskId));
+    return this.#open(taskId).length > 0;
+  }
+
+  #open(taskId) {
+    return ['waiting', 'running'].flatMap((state) => this.#store.commandsIn(state)).filter(({ task }) => task === taskId);
+  }
+
+  #refuseWhenPaused() {
+    if (this.#store.paused) throw new Error('Владелец остановил новые поручения командой /stop');
   }
 
   /** Возвращается сразу, вывод приходит ведущему отдельной репликой. */
   async run(task, { repo, command }) {
-    if (this.#store.paused) throw new Error('Владелец остановил новые поручения командой /stop');
+    this.#refuseWhenPaused();
     const { folder, id: repoId } = await this.#repo(repo);
-    const verdict = classify(command, await this.#names(folder));
+    const verdict = classify(command, await this.#names(folder, /\bpush\b/.test(command)));
     if (verdict.refuse) throw new Error(verdict.refuse);
     const plan = await this.#pin(folder, verdict);
     const question = await this.#commandQuestion(task, folder, command, plan);
     if (question.length > QUESTION_LIMIT) throw new Error('Команда слишком длинная, владелец не сможет её прочитать. Раздели её');
-    // Пока читали репозиторий, задачу могли остановить.
+    // Пока читали репозиторий, многое могло измениться.
+    this.#refuseWhenPaused();
     if (this.#store.task(task.id).status !== 'active') throw new Error('Задача уже остановлена');
+    const same = this.#open(task.id).find((other) => other.repo === repoId && other.command === command);
+    if (same) return same.state === 'running' ? 'Эта команда уже выполняется, вывод придёт сам.' : 'Об этой команде я уже спросил, жду владельца.';
     const allowed = plan.needs.every((action) => this.#store.isGranted({ task: task.id, repo: repoId, action, command }));
     const saved = this.#store.addCommand({ task: task.id, repo: repoId, folder, command, plan, question, state: allowed ? 'running' : 'waiting' });
     if (allowed) {
@@ -137,16 +154,15 @@ export class Host {
       this.#tell(key === 'yes' ? '📌 Договорились. Отменить можно словами, список: /agreements' : 'Хорошо, буду спрашивать каждый раз.');
       return true;
     }
+    if (!this.#store.moveCommand(id, 'waiting', key === 'reject' ? 'rejected' : 'running')) return false;
     if (key === 'reject') {
-      this.#store.moveCommand(id, 'waiting', 'rejected');
       this.#tell(`Отклонено: ${command.command}`);
       this.#reply(command, 'владелец отклонил', 'Не повторяй её и не ищи обход. Если без неё никак, спроси владельца через ask_owner.');
       return true;
     }
     if (key === 'task') this.#store.addGrant({ task: command.task, repo: command.repo, actions: command.plan.needs, state: 'active' });
     if (key === 'always') this.#store.addGrant({ repo: command.repo, actions: ['ask'], command: command.command, state: 'active' });
-    this.#store.moveCommand(id, 'waiting', 'running');
-    this.#track(this.#perform(command));
+    this.#track(this.#performApproved(command));
     return true;
   }
 
@@ -170,7 +186,7 @@ export class Host {
   /** Что изменилось за время задачи помимо команд, которые выполнил сам плагин. Пусто: ничего. */
   async otherChanges(task) {
     const { refs: before } = readJson(path.join(this.#taskFolder(task), 'refs.json'), { refs: null });
-    if (before === null) return '';
+    if (before === null) return await this.#head(task.cwd) === null ? '' : 'Сверить ветки и теги не удалось.';
     const after = await this.#refs(task.cwd);
     if (after === null) return 'Сверить ветки и теги не удалось.';
     const own = this.#store.commandsIn('done').filter((command) => command.task === task.id).flatMap(({ plan }) => plan.push.map(({ dst, sha }) => `origin ${dst} ${sha}`));
@@ -216,18 +232,30 @@ export class Host {
     if (!this.#waiting().some((question) => question.id === id)) this.#telegram.removeButtons(message);
   }
 
+  /** Коммит push и PR закреплён в самой команде, для остальных проверяется, что проект тот же, что видел владелец. */
+  async #performApproved(command) {
+    const { id, folder, plan } = command;
+    const pinned = plan.push.length > 0 || plan.pr !== undefined;
+    if (pinned || (await this.#head(folder)).sha === plan.head.sha) return this.#perform(command);
+    this.#store.moveCommand(id, 'running', 'failed');
+    this.#reply(command, 'не выполнена', 'Пока владелец отвечал, в проекте сменился коммит, а он разрешал прежний. Если команда ещё нужна, пришли её снова.');
+    this.#tell(`⚠️ Не выполнил: пока ты отвечал, в проекте сменился коммит.\n\n${command.command}`);
+    return undefined;
+  }
+
   async #perform({ id, folder, command, plan, task }) {
-    const argv = plan.argv ?? ['/bin/sh', '-c', command];
+    // Незнакомая команда идёт через оболочку: в ней бывают переменные, каналы и встроенные команды.
+    const argv = plan.needs.includes('ask') && plan.push.length === 0 ? ['/bin/sh', '-c', command] : plan.argv;
     const { code, output } = await execute(argv, { cwd: folder, timeoutMs: this.#timeoutMs, signal: this.#stop.signal });
     // Исход прерванной вместе с DSH команды выяснит следующий запуск.
     if (this.#stop.signal.aborted) return;
     this.#store.moveCommand(id, 'running', code === 0 ? 'done' : 'failed');
-    const file = path.join(this.#taskFolder({ id: task }), 'commands', `${id}.log`);
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, `$ ${command}\n\n${output}`);
     const shown = output.length > ANSWER_LIMIT ? `[начало пропущено]\n${output.slice(-ANSWER_LIMIT)}` : output;
     this.#reply({ task, command }, code === null ? 'не закончилась' : `код ${code}`, shown.trim() || '(вывода нет)');
     if (plan.needs.length > 0) this.#tell(`${code === 0 ? '📤 Выполнено' : '⚠️ Не получилось'}: ${command}${code === 0 ? '' : `\n\n${output.slice(-1000).trim()}`}`);
+    const file = path.join(this.#taskFolder({ id: task }), 'commands', `${id}.log`);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, `$ ${command}\n\n${output}`);
   }
 
   /** DSH упал посреди команды. Повторять вслепую нельзя, а про push можно спросить сервер. */
@@ -239,7 +267,7 @@ export class Host {
       ? 'DSH перезапускался, но push дошёл: на сервере нужный коммит.'
       : 'DSH перезапустился посреди команды, чем она закончилась, неизвестно. Сначала проверь состояние, вслепую не повторяй.';
     this.#reply({ task, command }, pushed ? 'выполнена' : 'исход неизвестен', text);
-    this.#tell(`${pushed ? '📤 Выполнено' : '⚠️ DSH перезапустился посреди команды, исход неизвестен'}: ${command}`);
+    if (plan.needs.length > 0) this.#tell(`${pushed ? '📤 Выполнено' : '⚠️ DSH перезапустился посреди команды, исход неизвестен'}: ${command}`);
   }
 
   async #isPushed(folder, refs) {
@@ -283,26 +311,48 @@ export class Host {
     return { folder, id };
   }
 
-  async #names(folder) {
-    const [head, tags] = await Promise.all([
-      this.#read(folder, 'symbolic-ref', '--short', 'refs/remotes/origin/HEAD'),
+  /** askServer: если основная ветка здесь неизвестна, спросить у сервера. */
+  async #names(folder, askServer = false) {
+    const [local, tags] = await Promise.all([
+      this.#read(folder, 'symbolic-ref', 'refs/remotes/origin/HEAD'),
       this.#read(folder, 'tag', '--list'),
     ]);
-    return { defaultBranches: ['main', 'master', ...(head ? [head.replace(/^origin\//, '')] : [])], tags: tags?.split('\n') ?? [] };
+    const known = local ?? (askServer ? await this.#read(folder, 'ls-remote', '--symref', 'origin', 'HEAD') : null);
+    const [, head] = /refs\/(?:remotes\/origin|heads)\/(\S+)/.exec(known ?? '') ?? [];
+    return { defaultBranches: ['main', 'master', ...(head ? [head] : [])], tags: tags?.split('\n') ?? [] };
+  }
+
+  /** Текущий коммит проекта. null: не репозиторий, sha пуст: коммитов ещё нет. */
+  async #head(folder) {
+    const branch = await this.#read(folder, 'rev-parse', '--abbrev-ref', '--symbolic-full-name', 'HEAD');
+    if (branch === null) return await this.#read(folder, 'rev-parse', '--git-dir') === null ? null : { branch: '(пусто)', sha: '', title: 'коммитов нет' };
+    const [sha, title] = (await this.#read(folder, 'log', '-1', '--format=%H%n%s')).split('\n');
+    return { branch: branch.replace(/^refs\/heads\//, ''), sha, title };
   }
 
   /** Разрешается именно показанный коммит: ветка может уйти вперёд, пока владелец думает. */
-  async #pin(folder, { argv, needs, push }) {
-    if (needs.includes('merge')) return this.#pinMerge(folder, { argv, needs, push });
-    if (push.length === 0) return { argv, needs, push };
+  async #pin(folder, { argv, needs, push, removed = [] }) {
+    const head = needs.length > 0 ? await this.#head(folder) : null;
+    if (needs.includes('merge')) return { ...await this.#pinMerge(folder, { argv, needs, push }), head };
+    if (push.length === 0 && removed.length === 0) return { argv, needs, push, head };
+    const onServer = push.some(({ force }) => force) || removed.length > 0 ? await this.#onServer(folder, [...push.map(({ dst }) => dst), ...removed]) : {};
     const pinned = await Promise.all(push.map(async (ref) => {
       const object = ref.dst.startsWith('refs/tags/') ? ref.src : `${ref.src}^{commit}`;
       const sha = await this.#read(folder, 'rev-parse', '--verify', '--quiet', object);
       if (sha === null) throw new Error(`Нет такой ветки или тега: ${ref.src}`);
-      return { ...ref, sha, title: await this.#read(folder, 'log', '-1', '--format=%s', sha) };
+      return { ...ref, sha, title: await this.#read(folder, 'log', '-1', '--format=%s', sha), old: onServer[ref.dst] ?? '' };
     }));
-    const refs = pinned.map(({ sha, dst, force }) => `${force ? '+' : ''}${sha}:${dst}`);
-    return { argv: ['git', 'push', '--atomic', 'origin', ...refs], needs, push: pinned };
+    const lost = removed.map((name) => ({ name, old: onServer[name] ?? '' }));
+    // Перезаписать и удалить можно только то, что показано владельцу: чужой новый коммит git не тронет.
+    const leases = [...pinned.filter(({ force }) => force).map(({ dst, old }) => `--force-with-lease=${dst}:${old}`), ...lost.map(({ name, old }) => `--force-with-lease=${name}:${old}`)];
+    const refs = [...pinned.map(({ sha, dst }) => `${sha}:${dst}`), ...removed.map((name) => `:${name}`)];
+    return { argv: ['git', '-c', 'push.followTags=false', 'push', '--atomic', ...leases, 'origin', ...refs], needs, push: pinned, removed: lost, head };
+  }
+
+  async #onServer(folder, names) {
+    const answer = await this.#read(folder, 'ls-remote', 'origin', ...names);
+    if (answer === null) throw new Error('Сервер не отвечает, не могу показать владельцу, что будет перезаписано');
+    return Object.fromEntries(answer.split('\n').filter(Boolean).map((line) => line.split('\t').reverse()));
   }
 
   async #pinMerge(folder, { argv, needs, push }) {
@@ -315,14 +365,21 @@ export class Host {
     return { argv: [...argv, '--match-head-commit', sha], needs, push, pr: { title, sha, base } };
   }
 
-  async #commandQuestion(task, folder, command, { push, pr }) {
-    const origin = push.length > 0 ? await this.#read(folder, 'remote', 'get-url', '--push', 'origin') : null;
-    const changes = push.map(({ dst, sha, title, force }) => `${force ? '⚠️ с перезаписью ' : ''}${dst} ← ${sha.slice(0, 8)} «${title}»`);
-    if (pr) changes.push(`PR «${pr.title}» → ${pr.base}, коммит ${pr.sha.slice(0, 8)}`);
-    return [`🔐 Выполнить на Mac? Задача «${task.title}»`, command, changes.join('\n'), [`Папка: ${folder}`, origin && `Сервер: ${origin}`].filter(Boolean).join('\n')]
-      .filter(Boolean).join('\n\n');
+  async #commandQuestion(task, folder, command, { needs, push, pr, removed = [], head }) {
+    if (needs.length === 0) return command;
+    const origin = push.length > 0 || removed.length > 0 ? await this.#read(folder, 'remote', 'get-url', '--push', 'origin') : null;
+    const changes = [
+      ...push.map(({ dst, sha, title }) => `${dst} ← ${short(sha)} «${title}»`),
+      ...push.filter(({ force, old }) => force && old).map(({ dst, old }) => `⚠️ Перезапишет ${dst}, сейчас там ${short(old)}`),
+      ...removed.map(({ name, old }) => `⚠️ Удалит ${name}, сейчас там ${short(old) || 'ничего'}`),
+      ...(pr ? [`PR «${pr.title}» → ${pr.base}, коммит ${short(pr.sha)}`] : []),
+    ];
+    const place = [`Папка: ${folder}`, `Сейчас в ней: ${head.branch}, ${short(head.sha)} «${head.title}»`, origin && `Сервер: ${origin}`].filter(Boolean).join('\n');
+    return [`🔐 Выполнить на Mac? Задача «${task.title}»`, command, changes.join('\n'), place].filter(Boolean).join('\n\n');
   }
 }
+
+const short = (sha) => sha.slice(0, 8);
 
 function commandOptions({ argv, needs }) {
   if (needs.every((action) => EASY.includes(action))) return [ONCE, TASK, REJECT];

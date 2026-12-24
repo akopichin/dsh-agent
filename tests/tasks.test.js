@@ -320,6 +320,8 @@ test('команда на Mac: ведущий ждёт её, итог сверя
   await new Promise((resolve) => { setTimeout(resolve, 20); });
   assert.equal(env.sessions.to('ведущий1').length, 1);
   env.host.changes = 'Кроме моих push за это время изменилось: origin refs/tags/v1.';
+  await assert.rejects(env.leader('task_finish', { ok: true, result: 'рано' }), /ещё выполняется или ждёт/);
+  env.host.waiting = false;
   await env.leader('task_finish', { ok: true, result: 'готово' });
   await wait(() => env.sessions.to('главный').length === 1);
   assert.match(env.sessions.to('главный')[0], /✅[^]*готово\n\nКроме моих push/);

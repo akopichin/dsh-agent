@@ -120,6 +120,7 @@ export class Tasks {
   }
 
   async finish(task, { ok, result }) {
+    if (ok && this.#host.busy(task.id)) throw new Error('Команда на Mac ещё выполняется или ждёт ответа владельца. Дождись её итога');
     const changes = await this.#host.otherChanges(task);
     // Пока шла сверка, задачу могли остановить.
     this.#active(this.#store.task(task.id));

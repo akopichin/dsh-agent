@@ -31,6 +31,11 @@ window.__ModuleLoader__.load({
       const [pending, setPending] = useState([]);
       const [error, setError] = useState('');
       const dialog = useRef(null);
+      const closeButton = useRef(null);
+      const show = () => {
+        dialog.current.showModal();
+        closeButton.current.focus();
+      };
       const refresh = useCallback(async (body = {}) => {
         try {
           setPending(await ask(body));
@@ -47,7 +52,7 @@ window.__ModuleLoader__.load({
       if (pending.length === 0) return null;
       const label = `Ждёт разрешения: ${pending.length}`;
       return h('div', { style: { display: 'contents' } },
-        h('button', { type: 'button', style: { ...buttonStyle, borderColor: '#d9822b' }, title: label, 'aria-label': label, onClick: () => dialog.current.showModal() }, wide ? `🔐 ${label}` : '🔐'),
+        h('button', { type: 'button', style: { ...buttonStyle, borderColor: '#d9822b' }, title: label, 'aria-label': label, onClick: show }, wide ? `🔐 ${label}` : '🔐'),
         h('dialog', { ref: dialog, style: dialogStyle, 'aria-label': 'Разрешения помощника' },
           error && h('p', { role: 'alert' }, error),
           pending.map(({ id, text, options }) => h('section', { key: id },
@@ -55,7 +60,8 @@ window.__ModuleLoader__.load({
             h('div', { style: rowStyle }, options.map((option) => h('button', {
               key: option.key, type: 'button', style: buttonStyle, onClick: () => refresh({ decide: { id, key: option.key } }),
             }, option.label))))),
-          h('button', { type: 'button', style: buttonStyle, onClick: () => dialog.current.close() }, 'Закрыть')));
+          // Выбрана сразу, чтобы случайный Enter ничего не разрешил.
+          h('button', { type: 'button', style: buttonStyle, ref: closeButton, onClick: () => dialog.current.close() }, 'Закрыть')));
     }
 
     return {

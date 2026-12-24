@@ -221,7 +221,7 @@ test('похожее на ключи закрывается', () => {
 test('сверка называет чужие изменения, но не свои push', async (t) => {
   const env = setup(t);
   fs.mkdirSync(path.join(env.root, 'tasks', env.task.id), { recursive: true });
-  assert.equal(await env.host.otherChanges(env.task), '');
+  assert.match(await env.host.otherChanges(env.task), /не удалось/);
   await env.host.remember(env.task);
   await env.run('git push origin feat:main');
   await wait(() => env.asked.length === 1);
@@ -234,4 +234,96 @@ test('сверка называет чужие изменения, но не с�
   assert.equal(await env.host.otherChanges(env.task), 'Кроме моих push за это время изменилось: refs/heads/main, origin refs/tags/v9.');
   fs.rmSync(path.join(env.root, 'origin.git'), { recursive: true });
   assert.match(await env.host.otherChanges(env.task), /не удалось/);
+});
+
+test('перезапись показывает прежний коммит и не трогает чужой новый', async (t) => {
+  const env = setup(t);
+  env.git('push', '-q', 'origin', 'feat');
+  env.git('commit', '-q', '--amend', '--allow-empty', '-m', 'переписано');
+  const mine = env.git('rev-parse', 'HEAD');
+  await env.run('git push --force-with-lease origin feat');
+  await wait(() => env.asked.length === 1);
+  assert.match(env.asked[0].text, new RegExp(`Перезапишет refs/heads/feat, сейчас там ${env.sha.slice(0, 8)}`));
+  const foreign = env.git('commit-tree', '-p', env.sha, '-m', 'чужое', 'HEAD^{tree}');
+  env.git('push', '-q', 'origin', `${foreign}:refs/heads/feat`);
+  env.press(0, 'once');
+  await wait(() => env.replies.length === 1);
+  assert.match(env.replies[0], /stale info/);
+  assert.equal(env.remote('refs/heads/feat'), foreign);
+  await env.run('git push -f origin feat');
+  await wait(() => env.asked.length === 2);
+  env.press(1, 'once');
+  await wait(() => env.replies.length === 2);
+  assert.equal(env.remote('refs/heads/feat'), mine);
+});
+
+test('удаление показывает, что пропадёт, и не трогает новый коммит', async (t) => {
+  const env = setup(t);
+  env.git('push', '-q', 'origin', 'feat');
+  await env.run('git push origin --delete feat');
+  await env.run('git push origin :feat');
+  await wait(() => env.asked.length === 2);
+  assert.match(env.asked[0].text, new RegExp(`Удалит refs/heads/feat, сейчас там ${env.sha.slice(0, 8)}`));
+  env.press(0, 'once');
+  await wait(() => env.replies.length === 1);
+  assert.equal(env.remote('refs/heads/feat'), '');
+});
+
+test('тег, релиз и незнакомая команда не выполняются на сменившемся коммите', async (t) => {
+  const env = setup(t);
+  await env.run('git tag v2');
+  await wait(() => env.asked.length === 1);
+  assert.match(env.asked[0].text, new RegExp(`Сейчас в ней: feat, ${env.sha.slice(0, 8)} «новое»`));
+  env.commit('ещё');
+  env.press(0, 'once');
+  await wait(() => env.replies.length === 1);
+  assert.match(env.replies[0], /не выполнена[^]*сменился коммит/);
+  assert.equal(env.git('tag'), '');
+  await env.run('git tag v2');
+  await wait(() => env.asked.length === 2);
+  env.press(1, 'once');
+  await wait(() => env.replies.length === 2);
+  assert.equal(env.git('tag'), 'v2');
+});
+
+test('повтор той же команды не создаёт второго вопроса', async (t) => {
+  const env = setup(t);
+  await env.run('git push origin feat');
+  assert.match(await env.run('git push origin feat'), /уже спросил/);
+  assert.equal(env.host.pending().length, 1);
+});
+
+test('переменные окружения и встроенные команды работают через оболочку', async (t) => {
+  const env = setup(t);
+  await env.run('НЕТ=1 echo x');
+  await env.run('A=5 printenv A');
+  await wait(() => env.asked.length === 2);
+  env.press(1, 'once');
+  await wait(() => env.replies.length === 1);
+  assert.match(env.replies[0], /код 0\][^]*\n5$/);
+});
+
+test('потомок в своей сессии не держит команду дольше предела', async (t) => {
+  const env = setup(t, { timeoutMs: 200 });
+  await env.run(`node -e "require('child_process').spawn('sleep', ['4'], { detached: true, stdio: 'inherit' })"`);
+  await wait(() => env.asked.length === 1);
+  const started = Date.now();
+  env.press(0, 'once');
+  await wait(() => env.replies.length === 1);
+  assert.ok(Date.now() - started < 2000);
+  assert.equal(env.host.busy(env.task.id), false);
+});
+
+test('теги не уходят вместе с веткой, непривычная основная ветка узнаётся с сервера', async (t) => {
+  const env = setup(t);
+  env.git('config', 'push.followTags', 'true');
+  env.git('tag', '-a', 'v3', '-m', 'v3');
+  env.git('push', '-q', '--no-follow-tags', 'origin', 'main:develop');
+  execFileSync('git', ['symbolic-ref', 'HEAD', 'refs/heads/develop'], { cwd: path.join(env.root, 'origin.git') });
+  env.store.addGrant({ repo: path.join(env.repo, '.git'), actions: ['push_branch'], state: 'active' });
+  assert.match(await env.run('git push origin feat:develop'), /Нужно разрешение/);
+  assert.match(await env.run('git push origin feat'), /Запущено/);
+  await wait(() => env.replies.length === 1);
+  assert.equal(env.remote('refs/heads/feat'), env.sha);
+  assert.equal(env.remote('refs/tags/v3'), '');
 });

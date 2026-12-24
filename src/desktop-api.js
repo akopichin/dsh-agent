@@ -12,7 +12,8 @@ export function desktopApi(host) {
     try {
       const { decide } = JSON.parse(await read(request));
       if (decide) host.decide(String(decide.id), String(decide.key));
-      response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify({ pending: host.pending() }));
+      const answer = JSON.stringify({ pending: host.pending() });
+      response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(answer);
     } catch {
       response.writeHead(400).end();
     }

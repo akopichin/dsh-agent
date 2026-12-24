@@ -7,6 +7,7 @@ const QUIET = {
 
 /** Запускает программу без оболочки. Возвращает { code, output }, code: null, если не уложилась во время или не запустилась. */
 export function execute([program, ...args], { cwd, timeoutMs, signal }) {
+  if (signal?.aborted) return Promise.resolve({ code: null, output: '[остановлено вместе с DSH]' });
   return new Promise((resolve) => {
     // Своя группа процессов: остановить нужно и потомков.
     const child = spawn(program, args, { cwd, env: { ...process.env, ...QUIET }, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
@@ -18,6 +19,10 @@ export function execute([program, ...args], { cwd, timeoutMs, signal }) {
     const kill = (reason) => {
       ending = reason;
       try { process.kill(-child.pid, 'SIGKILL'); } catch { /* уже закончилась */ }
+      // Потомок в своей сессии выжил бы и держал вывод открытым.
+      child.stdout.destroy();
+      child.stderr.destroy();
+      finish(null);
     };
     const timer = setTimeout(() => kill(`\n[остановлено: дольше ${Math.round(timeoutMs / 1000)} с]`), timeoutMs);
     const onAbort = () => kill('\n[остановлено вместе с DSH]');

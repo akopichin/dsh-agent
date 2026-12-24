@@ -116,13 +116,26 @@ test('сообщение из Telegram получает 👀, «печатает
   const env = setup(t);
   const { sessions, telegram } = env;
   telegram.write(1, 'привет');
-  await wait(() => telegram.reactions.length === 1);
+  await wait(() => telegram.typings === 1);
   assert.deepEqual(env.shown, ['s1', '/w']);
   assert.deepEqual(telegram.reactions, [10]);
   assert.equal(telegram.typings, 1);
   sessions.answer('здравствуй');
   await wait(() => telegram.sent.length === 1);
   assert.deepEqual(telegram.sent, ['здравствуй']);
+});
+
+test('👀 появляется сразу, даже если DSH ещё не взял сообщение', async (t) => {
+  const { sessions, telegram } = setup(t);
+  const taken = Promise.withResolvers();
+  const { prompt } = sessions;
+  sessions.prompt = async (request) => { await taken.promise; return prompt.call(sessions, request); };
+  telegram.write(1, 'привет');
+  await wait(() => telegram.reactions.length === 1);
+  assert.equal(sessions.log.length, 0);
+  taken.resolve();
+  await wait(() => sessions.log.length === 2);
+  assert.deepEqual(telegram.reactions, [10]);
 });
 
 test('картинка уходит в DSH вместе с подписью, сбой скачивания виден', async (t) => {
@@ -165,7 +178,7 @@ test('разговор из Desktop виден в Telegram, служебный �
 test('после перезапуска досылается пропущенное и ничего не повторяется', async (t) => {
   const first = setup(t);
   first.telegram.write(1, 'привет');
-  await wait(() => first.telegram.reactions.length === 1);
+  await wait(() => first.telegram.typings === 1);
   first.stop();
   await first.done;
   first.sessions.answer('пока бота не было');
@@ -174,7 +187,6 @@ test('после перезапуска досылается пропущенн�
   second.telegram.write(1, 'привет');
   await wait(() => second.telegram.sent.length === 1 && second.saved.nextUpdate === 2);
   assert.deepEqual(second.telegram.sent, ['пока бота не было']);
-  assert.deepEqual(second.telegram.reactions, []);
   assert.equal(second.sessions.created, 1);
 });
 
@@ -217,7 +229,7 @@ test('«печатает» гаснет после ответа', async (t) => {
   t.mock.timers.enable({ apis: ['setInterval'] });
   const { sessions, telegram } = setup(t);
   telegram.write(1, 'привет');
-  await wait(() => telegram.reactions.length === 1);
+  await wait(() => telegram.typings === 1);
   t.mock.timers.tick(4000);
   assert.equal(telegram.typings, 2);
   sessions.answer('готово');

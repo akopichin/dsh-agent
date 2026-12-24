@@ -44,7 +44,7 @@ const TOOLS = {
     }, (args, task) => { tasks.askOwner(task, { text: args.text, quoteClodik: args.quote_clodik }); return 'Вопрос отправлен.'; }),
     tool('task_finish', 'Закончить задачу: clodik закрывается, владелец получает итог.', {
       ok: flag('Задача выполнена'), result: text('Итог: что сделано, как проверено, что осталось владельцу'),
-    }, (args, task) => { tasks.finish(task, args); return 'Задача закрыта.'; }),
+    }, async (args, task) => { await tasks.finish(task, args); return 'Задача закрыта.'; }),
   ].map((definition) => forLeader(tasks, definition)),
 };
 

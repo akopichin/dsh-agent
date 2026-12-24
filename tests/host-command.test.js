@@ -15,27 +15,30 @@ const table = (expected, commands) => test(`${expected}: ${commands.length} ко
 table('сразу', [
   'git status', 'git status -sb', 'git log --oneline -5 main..HEAD', 'git diff --stat main', 'git diff main -- src/a.js', 'git show HEAD~1',
   'git ls-remote --heads origin', 'git fetch origin main', 'git remote -v', 'git branch -vv', 'git branch --list feat', 'git tag', 'git tag -l v1',
-  'gh pr checks 12', 'gh run view 5 --log-failed', 'gh pr list --state open --json number',
+  'gh pr checks 12', 'gh run view 5 --log-failed', 'gh pr list --state open --json number', 'git log --pretty=oneline -n 5 --since=yesterday',
 ]);
 table('push_branch', ['git push origin feat', 'git push -u origin feat', 'git push origin feat/a:feat/a', 'git push origin HEAD:feat', 'git push origin refs/heads/feat', 'git push --atomic origin a b']);
 table('push_main', ['git push origin main', 'git push origin "ma"in', 'git push origin HEAD:main', 'git push origin x:refs/heads/main', 'git push origin trunk', 'git push origin refs/heads/master']);
 table('tag', ['git push origin v1.0', 'git push origin refs/tags/v2', 'git tag v2', 'git tag -a v2 -m "вторая версия"']);
 table('push_main,tag', ['git push --atomic origin main v1.0']);
 table('delete', ['git push origin --delete feat', 'git push origin :feat', 'git push -d origin feat', 'git branch -D feat', 'git tag -d v1.0']);
-table('open_pr', ['gh pr create --title "Новое" --body "Текст" --base main', 'gh pr create --fill --draft']);
+table('open_pr', ['gh pr create --title "Fix auth token refresh" --body x', 'gh pr create --title "Новое" --body "Текст" --base main', 'gh pr create --fill --draft']);
 table('merge', ['gh pr merge 12 --squash']);
 table('merge,delete', ['gh pr merge 12 --squash --delete-branch']);
 table('release', ['make release', 'make release-3.x VERSION=3.5.1', 'gh release create v1.0 --generate-notes']);
 table('ask,push_branch', ['git push -f origin feat', 'git push origin +feat', 'git push --force-with-lease origin feat', 'git push -fu origin feat', 'git push origin feat --force']);
 table('ask', [
-  'git push --tags origin feat', 'git push --all origin', 'git push git@github.com:a/b.git feat', 'git push --no-verify origin feat', 'git push origin heads/main', 'git push origin "refs/heads/*"',
-  'git push origin refs/changes/1', 'git -C /tmp status', 'git -c core.pager=x log', 'git diff --output=x', 'git diff --no-index a b', 'git diff /dev/null /etc/passwd', 'git diff a ../../b',
+  'git show --pretty --output=README', 'git log --format --output=x -1', 'git log --since --output=x', 'gh pr view 1 --json title --jq env', 'gh pr list --template x',
+  "make release VERSION='$(shell id)'", 'make release SHELL=/x', 'gh pr merge https://github.com/a/b/pull/5 --squash', 'git tag v2 other', 'git branch --contains x', 'rm -rf dist', 'echo gh token',
+  'git -C /tmp status', 'git -c core.pager=x log', 'git diff --output=x', 'git diff --no-index a b', 'git diff /dev/null /etc/passwd', 'git diff a ../../b',
   'git fetch --upload-pack=x origin', 'git fetch ext::sh', 'git branch new', 'git commit -m x', 'git config alias.status "!sh"',
   'gh pr view 1 -R a/b', 'gh pr merge 12 --admin', 'gh pr create --body-file x', 'gh release create v1.0 file.zip', 'gh api /user',
   'make', 'make test', 'make release test', 'make -f x release', 'npm test', 'FOO=1 git status', '/bin/git status', './deploy.sh',
   'git status; rm -rf x', 'git status && ls', 'git log | head', 'git status $(id)', 'git status `id`', 'git log "$(id)"', 'git status > x', 'git status\nls', 'cat ~/.ssh/id_rsa', "git log 'a", 'constructor', 'git constructor', '',
 ]);
 table('отказ', [
+  'git push --tags origin feat', 'git push --all origin', 'git push git@github.com:a/b.git feat', 'git push --no-verify origin feat', 'git push origin heads/main', 'git push origin "refs/heads/*"',
+  'git push origin refs/changes/1', 'git push -q origin feat', 'git -C /tmp push origin feat', 'cd x && git push origin feat',
   'git push', 'git push origin', 'git push origin HEAD', 'git push origin @', 'git push origin tag v1.0', 'git push -f origin main', 'git push origin +main', 'git push origin +HEAD:main', 'git push origin main --force',
   'git push --force-with-lease=main:abc origin main', 'git push origin feat main -f', 'git push origin :main', 'git push --delete origin refs/heads/main', 'git push origin feat :old',
   'git push --forc origin main', 'git push --mirror origin', 'git -C x push -f origin main', 'cd x && git push --force origin main', 'gh auth token', 'echo $(gh auth token)',

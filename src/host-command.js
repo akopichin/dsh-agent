@@ -2,26 +2,27 @@
  * Что делает команда для Mac и какое разрешение ей нужно.
  * classify возвращает { refuse } либо { argv, needs, push }:
  * needs: [] выполнить сразу, ['ask'] только кнопкой, иначе действия из договорённостей;
- * push: [{ src, dst }] с полными именами веток и тегов, чтобы выполнить именно показанный коммит;
+ * push: [{ src, dst, force }] с полными именами веток и тегов, чтобы выполнить именно показанный коммит;
+ * removed: какие ветки и теги сервера удаляются;
  * argv: null, если это скрипт для оболочки.
  */
 export function classify(command, { defaultBranches, tags }) {
   const argv = tokenize(command);
+  if (argv ? ['gh', 'auth', 'token'].every((word) => argv.includes(word)) : TOKEN.test(command)) return refuse('Секреты не показываю');
   const known = argv && Object.hasOwn(PROGRAMS, argv[0]) ? PROGRAMS[argv[0]](argv.slice(1), { defaultBranches, tags }) : null;
-  const verdict = known ?? ASK;
-  if (verdict === ASK && FORCE_PUSH.test(command)) return refuse('Force push присылай отдельной командой: git push --force-with-lease origin ветка');
-  if (TOKEN.test(command)) return refuse('Секреты не показываю');
-  return verdict.refuse ? verdict : { argv, push: [], ...verdict };
+  if (known) return known.refuse ? known : { argv, push: [], ...known };
+  // Иначе коммит нельзя ни показать, ни закрепить.
+  if (argv ? argv[0] === 'git' && argv.includes('push') : PUSH.test(command)) return refuse(SIMPLE_PUSH);
+  return { argv, push: [], needs: ['ask'] };
 }
 
-const ASK = { needs: ['ask'] };
 const READ = { needs: [] };
 const refuse = (reason) => ({ refuse: reason });
 const needs = (...actions) => ({ needs: [...new Set(actions)] });
 
 const TOKEN = /\bgh\b[^]*\bauth\b[^]*\btoken\b/;
-// Git принимает и сокращения вроде --forc.
-const FORCE_PUSH = /\bpush\b[^]*\s["']?(-[a-zA-Z]*f|--fo|--mi|\+)/;
+const PUSH = /\bgit\b[^;&|\n]*\spush\b/;
+const SIMPLE_PUSH = 'Push присылай отдельной командой в простой форме: git push origin ветка. Ветки и теги называй по имени, лишние флаги убери';
 const NAME = /^[\p{L}\d_][\p{L}\d_.\/+-]*$/u;
 
 /** Слова простой команды. null: нужна оболочка (подстановки, каналы, несколько команд). */
@@ -43,19 +44,31 @@ export function tokenize(command) {
   return argv.length > 0 ? argv : null;
 }
 
-/** Делит слова на флаги и остальное. null: есть флаг не из списка. valued: флаги, за которыми идёт значение. */
-function parse(args, { flags = '', valued = '' }) {
-  const plain = new Set(flags.split(' '));
-  const withValue = new Set(valued.split(' '));
+/**
+ * Делит слова на флаги и остальное. null: есть флаг не из списка.
+ * equal: значение только через «=», valued: через «=» или следующим словом. Путать их нельзя:
+ * git show --pretty --output=файл записал бы файл, а не прочитал формат.
+ */
+function parse(args, { flags = '', equal = '', valued = '' }) {
+  const lists = { flags: flags.split(' '), equal: equal.split(' '), valued: valued.split(' ') };
   const found = new Map();
   const rest = [];
   for (let index = 0; index < args.length; index += 1) {
-    const [name, ...value] = args[index].split('=');
-    if (args[index] === '--') return { found, rest: [...rest, ...args.slice(index + 1)] };
-    if (!args[index].startsWith('-')) rest.push(args[index]);
-    else if (withValue.has(name) && value.length > 0) found.set(name, value.join('='));
-    else if (withValue.has(args[index])) { index += 1; found.set(name, args[index]); } else if (plain.has(args[index])) found.set(name, true);
-    else return null;
+    const arg = args[index];
+    const [name, ...value] = arg.split('=');
+    if (arg === '--') return { found, rest: [...rest, ...args.slice(index + 1)] };
+    if (!arg.startsWith('-')) {
+      rest.push(arg);
+    } else if (lists.flags.includes(arg)) {
+      found.set(arg, true);
+    } else if (value.length > 0 && (lists.equal.includes(name) || lists.valued.includes(name))) {
+      found.set(name, value.join('='));
+    } else if (lists.valued.includes(arg)) {
+      index += 1;
+      found.set(arg, args[index]);
+    } else {
+      return null;
+    }
   }
   return { found, rest };
 }
@@ -67,14 +80,16 @@ const PROGRAMS = {
     return Object.hasOwn(GH, name) ? GH[name](args) : null;
   },
   make: (args) => {
-    const targets = args.filter((arg) => !/^\w+=/.test(arg));
+    // Значение переменной make выполнил бы как код: $(shell …).
+    const targets = args.filter((arg) => !/^(VERSION|TAG)=[\w.-]*$/.test(arg));
     return targets.length === 1 && /^release[\w.-]*$/.test(targets[0]) ? needs('release') : null;
   },
 };
 
 const HISTORY = {
   flags: '--oneline --stat --shortstat --numstat --name-only --name-status --graph --decorate --all --no-color --patch -p --no-patch -s --cached --staged --first-parent --merges --no-merges --reverse --abbrev-commit --left-right --summary -w -1 -2 -3 -5 -10 -20 -30 -50',
-  valued: '--format --pretty --since --until --author --grep --max-count -n --date',
+  equal: '--format --pretty --since --until --author --grep --max-count --date',
+  valued: '-n',
 };
 const readOnly = (options, check = () => true) => (args) => {
   const parsed = parse(args, options);
@@ -95,7 +110,7 @@ const GIT = {
   branch(args) {
     const removal = parse(args, { flags: '-d -D --delete' });
     if (removal?.found.size > 0 && removal.rest.length > 0) return needs('delete');
-    const listing = parse(args, { flags: '-v -vv -a -r --all --show-current --list', valued: '--merged --no-merged --contains' });
+    const listing = parse(args, { flags: '-v -vv -a -r --all --show-current --list', equal: '--merged --no-merged --contains' });
     return listing && (listing.rest.length === 0 || listing.found.has('--list')) ? READ : null;
   },
   tag(args) {
@@ -104,14 +119,15 @@ const GIT = {
     const removal = parse(args, { flags: '-d --delete' });
     if (removal?.found.size > 0) return needs('delete');
     const creation = parse(args, { flags: '-a -s', valued: '-m' });
-    return creation && creation.rest.length <= 2 ? needs('tag') : null;
+    return creation?.rest.length === 1 ? needs('tag') : null;
   },
   push,
 };
 
+// Без --jq и --template: через них видно окружение DSH.
 const GH_READ = {
   flags: '--log --log-failed --comments -c --required --name-only',
-  valued: '--json --jq -q --template -t --state -s --limit -L --job -j --branch -b --workflow -w --author -A --head -H --base -B --status',
+  valued: '--json --state -s --limit -L --job -j --branch -b --workflow -w --author -A --head -H --base -B --status',
 };
 const GH = {
   'pr list': readOnly(GH_READ),
@@ -126,7 +142,8 @@ const GH = {
   },
   'pr merge': (args) => {
     const parsed = parse(args, { flags: '--squash -s --merge -m --rebase -r --delete-branch -d' });
-    if (parsed?.rest.length !== 1) return null;
+    // Ссылка увела бы в чужой проект.
+    if (parsed?.rest.length !== 1 || !/^\d+$/.test(parsed.rest[0])) return null;
     const removes = parsed.found.has('-d') || parsed.found.has('--delete-branch');
     return removes ? needs('merge', 'delete') : needs('merge');
   },
@@ -136,43 +153,40 @@ const GH = {
   },
 };
 
-/** git push: каждая ветка и тег должны быть названы. */
+/** git push: каждая ветка и тег должны быть названы, всё остальное отклоняется. */
 function push(args, { defaultBranches, tags }) {
   const letters = args.flatMap((arg) => (/^-[a-zA-Z]{2,}$/.test(arg) ? [...arg.slice(1)].map((letter) => `-${letter}`) : [arg]));
-  const parsed = parse(letters, {
-    flags: '-u --set-upstream --atomic --delete -d -f --force --force-with-lease --force-if-includes', valued: '--force-with-lease',
-  });
-  // --force-with-lease без «=» значения не забирает.
-  if (args.includes('--force-with-lease')) return push(args.map((arg) => (arg === '--force-with-lease' ? '--force' : arg)), { defaultBranches, tags });
-  if (parsed === null) return null;
+  const parsed = parse(letters, { flags: '-u --set-upstream --atomic --delete -d -f --force --force-with-lease --force-if-includes', equal: '--force-with-lease' });
+  if (parsed === null) return refuse(SIMPLE_PUSH);
   const { found, rest: [remote, ...specs] } = parsed;
-  if (remote === undefined || specs.length === 0) return refuse('Назови явно, куда и что пушить: git push origin ветка');
-  if (remote !== 'origin') return null;
+  if (remote !== 'origin' || specs.length === 0) return refuse(SIMPLE_PUSH);
   const removeAll = found.has('--delete') || found.has('-d');
   const forceAll = ['-f', '--force', '--force-with-lease', '--force-if-includes'].some((flag) => found.has(flag));
 
   const actions = [];
   const refs = [];
+  const removed = [];
   for (const spec of specs) {
-    const forced = forceAll || spec.startsWith('+');
+    const force = forceAll || spec.startsWith('+');
     const [src, dst = src, ...extra] = spec.replace(/^\+/, '').split(':');
     if (['HEAD', '@', 'tag', ''].includes(dst)) return refuse('Назови ветку или тег по имени: git push origin HEAD:ветка');
     const target = fullName(dst, tags);
-    if (extra.length > 0 || target === null || (src !== '' && !NAME.test(src))) return null;
+    if (extra.length > 0 || target === null || (src !== '' && !NAME.test(src))) return refuse(SIMPLE_PUSH);
     const removes = removeAll || src === '';
     const main = target.startsWith(HEADS) && defaultBranches.includes(target.slice(HEADS.length));
-    if (main && (forced || removes)) return refuse('Force push в основную ветку и её удаление запрещены всегда');
-    if (removes) actions.push('delete');
-    else {
-      if (forced) actions.push('ask');
+    if (main && (force || removes)) return refuse('Force push в основную ветку и её удаление запрещены всегда');
+    if (removes) {
+      actions.push('delete');
+      removed.push(target);
+    } else {
+      if (force) actions.push('ask');
       if (!target.startsWith(HEADS)) actions.push('tag');
       else actions.push(main ? 'push_main' : 'push_branch');
-      refs.push({ src: src === dst ? target : src, dst: target, force: forced });
+      refs.push({ src: src === dst ? target : src, dst: target, force });
     }
   }
-  // Удаление вместе с отправкой закрепить за коммитом нельзя.
-  if (actions.includes('delete') && refs.length > 0) return refuse('Удаление и отправку присылай разными командами');
-  return { ...needs(...actions), push: refs };
+  if (removed.length > 0 && refs.length > 0) return refuse('Удаление и отправку присылай разными командами');
+  return { ...needs(...actions), push: refs, removed };
 }
 
 const HEADS = 'refs/heads/';
