@@ -1,20 +1,22 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 
+import { OwnerQuestions } from './owner-questions.js';
+
 const TELEGRAM_REQUEST = /^tg-\d+-(\d+)$/;
 // Telegram гасит «печатает…» через 5 секунд.
 const TYPING_EVERY_MS = 4000;
-const HISTORY_MESSAGES = 200;
+const PAGE_MESSAGES = 200;
 
 /** Чем закончился ответ, если не обычным образом. */
 const TURN_NOTICES = {
   error: ({ error }) => `⚠️ Ответ не получился: ${error.message}`,
   aborted: () => '⏹ Ответ прерван.',
   interrupted: () => '⚠️ DSH перезапустился посреди ответа. Напиши «продолжай», если он ещё нужен.',
-  blocked: () => '⚠️ DSH не пропустил это сообщение, причина видна в Desktop.',
+  blocked: () => '⚠️ DSH не принял сообщение. Если разговор в архиве, верни его оттуда в Desktop.',
   'max-tokens': () => '⚠️ Ответ обрезан: модель дошла до предела длины.',
 };
 
-export const EMPTY_CHAT = { sessionId: null, nextUpdate: 0, lastSeq: null };
+export const EMPTY_CHAT = { sessionId: null, nextUpdate: 0, lastSeq: -1 };
 
 /** Одна сессия DSH, в которую владелец пишет и из Desktop, и из Telegram. */
 export class ChatBridge {
@@ -25,12 +27,16 @@ export class ChatBridge {
   #cwd;
   #log;
   #retryDelayMs;
+  #questions;
+  #busy = false;
   #typing = null;
+  #lastProblem = null;
 
   /** state: содержимое EMPTY_CHAT, save(state) записывает его на диск. */
   constructor({ sessions, telegram, state, save, cwd, log = () => {}, retryDelayMs = 2000 }) {
     this.#sessions = sessions;
     this.#telegram = telegram;
+    this.#questions = new OwnerQuestions(telegram);
     this.#state = state;
     this.#save = save;
     this.#cwd = cwd;
@@ -40,25 +46,62 @@ export class ChatBridge {
 
   /** Работает, пока не прервут signal. */
   async run(signal) {
-    if (this.#state.sessionId === null) await this.#createSession();
+    await this.#keep(signal, () => this.#createSession());
+    await Promise.all([
+      this.#keep(signal, () => this.#fromTelegram(signal)),
+      this.#keep(signal, () => this.#toTelegram(signal)),
+    ]);
+    this.#setBusy(false);
+  }
+
+  /** Повторяет работу после любого сбоя: чат не должен молча остановиться до перезапуска DSH. */
+  async #keep(signal, work) {
+    while (!signal.aborted) {
+      try {
+        await work();
+        return;
+      } catch (error) {
+        if (signal.aborted) return;
+        this.#problem(error.message);
+        await sleep(this.#retryDelayMs, undefined, { signal }).catch(() => {});
+      }
+    }
+  }
+
+  /** Агент просит разрешения. Чужие сессии остаются в Desktop. */
+  approve(request, next) {
+    return this.#owns(request) ? this.#pauseTyping(this.#questions.approve(request, next)) : next();
+  }
+
+  /** Агент задал вопрос. */
+  answer(request, next) {
+    return this.#owns(request) ? this.#pauseTyping(this.#questions.answer(request, next)) : next();
+  }
+
+  #owns({ agent }) {
+    return agent?.session.id === this.#state.sessionId;
+  }
+
+  async #pauseTyping(reply) {
+    this.#showTyping();
     try {
-      await Promise.all([this.#fromTelegram(signal), this.#toTelegram(signal)]);
-    } catch (error) {
-      if (!signal.aborted) throw error;
+      return await reply;
     } finally {
-      this.#stopTyping();
+      this.#showTyping();
     }
   }
 
   async #createSession() {
+    if (this.#state.sessionId !== null) return;
     const { sessionId } = await this.#sessions.create({ cwd: this.#cwd });
     this.#update({ sessionId });
-    await this.#sessions.rename({ sessionId, title: 'Помощник' });
+    await this.#sessions.rename({ sessionId, title: 'Помощник' }).catch((error) => this.#problem(`имя разговора: ${error.message}`));
   }
 
   async #fromTelegram(signal) {
-    for await (const { id, message } of this.#telegram.updates(this.#state.nextUpdate, signal)) {
+    for await (const { id, message, button } of this.#telegram.updates(this.#state.nextUpdate, signal)) {
       if (message) await this.#receive(id, message, signal);
+      if (button) await this.#press(id, button, signal);
       this.#update({ nextUpdate: id + 1 });
     }
   }
@@ -67,56 +110,73 @@ export class ChatBridge {
     const { text } = message;
     if (text === undefined) return this.#telegram.send('Пока понимаю только текст.', signal);
     if (text === '/start') return this.#telegram.send('На связи. Пиши сюда или в DSH Desktop, это один разговор.', signal);
-    if (text === '/status') return this.#telegram.send(this.#typing ? 'Отвечаю. Прервать: /heal' : 'Свободен.', signal);
-    if (text === '/heal' && !this.#typing) return this.#telegram.send('Сейчас нечего прерывать.', signal);
+    if (text === '/status') return this.#telegram.send(this.#status(), signal);
+    if (text === '/heal' && !this.#busy) return this.#telegram.send('Сейчас нечего прерывать.', signal);
+    // О прерванном ответе сообщит само событие turn/end.
+    if (text === '/heal') return this.#sessions.cancel({ sessionId: this.#state.sessionId });
+    if (this.#questions.takeText(text)) return this.#telegram.react(message.message_id);
+    return this.#prompt(`tg-${updateId}-${message.message_id}`, text, signal);
+  }
+
+  #status() {
+    if (this.#questions.waiting) return 'Жду твоего ответа на вопрос выше. Прервать: /heal';
+    return this.#busy ? 'Отвечаю. Прервать: /heal' : 'Свободен.';
+  }
+
+  async #press(updateId, { id, data, message }, signal) {
+    this.#telegram.acceptButton(id);
+    const { kind, closed } = this.#questions.takeButton(data);
+    if (!closed) return undefined;
+    this.#telegram.removeButtons(message.message_id);
+    if (kind === 'approval') return this.#telegram.send('Этот запрос уже закрыт, ничего не разрешаю.', signal);
+    // Агент не дождался и продолжил, поэтому поздний ответ уходит обычной репликой.
+    const label = message.reply_markup?.inline_keyboard.flat().find((button) => button.callback_data === data)?.text;
+    if (label === undefined) return this.#telegram.send('Этот вопрос уже закрыт, ответь сообщением.', signal);
+    return this.#prompt(`tg-${updateId}-${message.message_id}`, `Отвечаю на вопрос «${message.text}»: ${label}`, signal);
+  }
+
+  /** Повтор с тем же requestId DSH отбрасывает, поэтому после сбоя сообщение не задвоится. */
+  async #prompt(requestId, text, signal) {
+    const { sessionId } = this.#state;
     try {
-      // О прерванном ответе сообщит само событие turn/end.
-      if (text === '/heal') return this.#sessions.cancel({ sessionId: this.#state.sessionId });
-      await this.#sessions.prompt({
-        sessionId: this.#state.sessionId,
-        // Повтор с тем же id DSH отбрасывает, поэтому после сбоя сообщение не задвоится.
-        requestId: `tg-${updateId}-${message.message_id}`,
-        mode: 'queue',
-        content: [{ type: 'text', text }],
-      }, signal);
+      await this.#sessions.prompt({ sessionId, requestId, mode: 'queue', content: [{ type: 'text', text }] }, signal);
     } catch (error) {
       signal.throwIfAborted();
-      this.#log(`сообщение не выполнено: ${error.message}`);
-      await this.#telegram.send(`Не получилось: ${error.message}`, signal);
+      this.#problem(`сообщение не передано: ${error.message}`);
+      await this.#telegram.send(`Не смог передать сообщение: ${error.message}`, signal);
     }
-    return undefined;
   }
 
   async #toTelegram(signal) {
     const address = { kind: 'session', sessionId: this.#state.sessionId };
-    while (!signal.aborted) {
-      try {
-        for await (const frame of this.#sessions.follow({ address, maxMessages: HISTORY_MESSAGES }, signal)) {
-          if (frame.type === 'snapshot') await this.#catchUp(frame, signal);
-          else if (frame.type === 'event') await this.#deliver(frame.event, signal);
-        }
-      } catch (error) {
-        signal.throwIfAborted();
-        this.#log(`чтение сессии прервалось: ${error.message}`);
-      }
-      await sleep(this.#retryDelayMs, undefined, { signal });
+    for await (const frame of this.#sessions.follow({ address, maxMessages: PAGE_MESSAGES }, signal)) {
+      if (frame.type === 'snapshot') await this.#catchUp(address, frame, signal);
+      else if (frame.type === 'event') await this.#deliver(frame.event, signal);
     }
+    throw new Error('чтение сессии закончилось');
   }
 
-  /** Досылает то, что появилось, пока бот не работал. При первом запуске старое не пересказывает. */
-  async #catchUp({ cursor, records }, signal) {
-    if (this.#state.lastSeq === null) this.#update({ lastSeq: cursor });
-    for (const { event } of records) await this.#deliver(event, signal);
+  /** Досылает то, что появилось, пока бот не работал. */
+  async #catchUp(address, { records, hasMore }, signal) {
+    let page = { records, hasMore };
+    const events = records.map(({ event }) => event);
+    while (page.hasMore && events[0].seq > this.#state.lastSeq + 1) {
+      page = await this.#sessions.events({ address, beforeSeq: events[0].seq, maxMessages: PAGE_MESSAGES }, signal);
+      events.unshift(...page.records.map(({ event }) => event));
+    }
+    for (const event of events) await this.#deliver(event, signal);
+    const lastTurn = events.findLast(({ type }) => type === 'turn/start' || type === 'turn/end');
+    this.#setBusy(lastTurn?.type === 'turn/start');
   }
 
   async #deliver(event, signal) {
     if (event.seq <= this.#state.lastSeq) return;
     const { type, data } = event;
-    if (type === 'turn/start') this.#startTyping();
+    if (type === 'turn/start') this.#setBusy(true);
     else if (type === 'user/message') await this.#showUserMessage(data, signal);
     else if (type === 'assistant/message') await this.#sendText(textOf(data.message.content), signal);
     else if (type === 'turn/end') {
-      this.#stopTyping();
+      this.#setBusy(false);
       const notice = TURN_NOTICES[data.reason.kind]?.(data.reason);
       if (notice) await this.#telegram.send(notice, signal);
     } else return;
@@ -135,15 +195,26 @@ export class ChatBridge {
     if (text.trim() !== '') await this.#telegram.send(text, signal);
   }
 
-  #startTyping() {
-    this.#stopTyping();
+  #setBusy(busy) {
+    this.#busy = busy;
+    this.#showTyping();
+  }
+
+  /** «Печатает…» видно, только пока агент работает сам, а не ждёт владельца. */
+  #showTyping() {
+    const visible = this.#busy && !this.#questions.waiting;
+    if (visible === (this.#typing !== null)) return;
+    clearInterval(this.#typing);
+    this.#typing = null;
+    if (!visible) return;
     this.#telegram.typing();
     this.#typing = setInterval(() => this.#telegram.typing(), TYPING_EVERY_MS);
   }
 
-  #stopTyping() {
-    clearInterval(this.#typing);
-    this.#typing = null;
+  /** Повторяющийся сбой попадает в журнал один раз. */
+  #problem(text) {
+    if (text !== this.#lastProblem) this.#log(text);
+    this.#lastProblem = text;
   }
 
   #update(change) {

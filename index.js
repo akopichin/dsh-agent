@@ -34,5 +34,8 @@ export function apply(ctx, config = {}) {
   });
   const stop = new AbortController();
   ctx.effect(() => () => stop.abort());
+  // Впереди Desktop: он забирает запрос себе и дальше не передаёт.
+  ctx.on('approval/request', (request, next) => bridge.approve(request, next), { prepend: true });
+  ctx.on('user-questions/request', (request, next) => bridge.answer(request, next), { prepend: true });
   bridge.run(stop.signal).catch((error) => log(`чат остановился: ${error.message}`));
 }

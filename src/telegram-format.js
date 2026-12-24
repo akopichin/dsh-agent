@@ -1,22 +1,26 @@
 const escapeHtml = (text) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
+// Блок занимает целые строки, незакрытый тянется до конца текста.
+const CODE_BLOCK = /(^[ \t]*```[^`\n]*\n[\s\S]*?(?:^[ \t]*```[ \t]*$|(?![\s\S])))/m;
+const INLINE_CODE = /(`{1,3}[^`\n]+`{1,3})/;
+
 /** Разметка модели в том HTML, который понимает Telegram. Незнакомое остаётся текстом. */
 export function toHtml(markdown) {
   return markdown
-    .split(/(```[\s\S]*?(?:```|$))/)
-    .map((part) => (part.startsWith('```') ? codeBlock(part) : inline(part)))
+    .split(CODE_BLOCK)
+    .map((part, index) => (index % 2 === 1 ? codeBlock(part) : inline(part)))
     .join('');
 }
 
 function codeBlock(part) {
-  const code = part.replace(/^```[^\n]*\n?/, '').replace(/\n?```$/, '');
+  const code = part.replace(/^[^\n]*\n/, '').replace(/\n?[ \t]*```[ \t]*$/, '');
   return `<pre>${escapeHtml(code)}</pre>`;
 }
 
 function inline(part) {
   return part
-    .split(/(`[^`\n]+`)/)
-    .map((piece) => (/^`[^`\n]+`$/.test(piece) ? `<code>${escapeHtml(piece.slice(1, -1))}</code>` : emphasis(piece)))
+    .split(INLINE_CODE)
+    .map((piece, index) => (index % 2 === 1 ? `<code>${escapeHtml(piece.replace(/^`+|`+$/g, ''))}</code>` : emphasis(piece)))
     .join('');
 }
 
@@ -34,7 +38,7 @@ export function split(text, limit) {
   while (rest.length > limit) {
     const cut = cutPoint(rest, limit);
     let part = rest.slice(0, cut).trimEnd();
-    rest = rest.slice(cut).trimStart();
+    rest = rest.slice(cut).replace(/^ ?\n*/, '');
     if (part.split('```').length % 2 === 0) {
       part += '\n```';
       rest = `\`\`\`\n${rest}`;

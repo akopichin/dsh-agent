@@ -28,42 +28,64 @@ export class Telegram {
     this.#retryDelayMs = retryDelayMs;
   }
 
-  /** Сообщения владельца. Обновление считается принятым, когда читатель взял следующее. */
+  /** Сообщения и нажатые кнопки владельца. Обновление считается принятым, когда читатель взял следующее. */
   async* updates(offset, signal) {
     let next = offset;
     while (!signal.aborted) {
-      const updates = await this.#persist('getUpdates', { offset: next, timeout: POLL_SECONDS, allowed_updates: ['message'] }, signal);
-      for (const { update_id: id, message } of updates) {
+      const updates = await this.#persist('getUpdates', { offset: next, timeout: POLL_SECONDS, allowed_updates: ['message', 'callback_query'] }, signal);
+      for (const { update_id: id, message, callback_query: button } of updates) {
         next = id + 1;
-        const own = message?.chat.id === this.#chatId && message.from?.id === this.#chatId;
-        yield { id, message: own ? message : null };
+        const chat = (message ?? button?.message)?.chat.id;
+        const author = (message ?? button)?.from?.id;
+        const own = chat === this.#chatId && author === this.#chatId;
+        yield own ? { id, message, button } : { id };
       }
     }
   }
 
-  /** Возвращается, когда сообщение дошло: пропавшую сеть пережидает. */
-  async send(text, signal) {
-    for (const part of split(text, MESSAGE_LIMIT)) {
+  /**
+   * Возвращает id последнего сообщения, когда всё дошло: пропавшую сеть пережидает.
+   * buttons: [{ label, data }], встают под последней частью текста.
+   */
+  async send(text, signal, buttons = []) {
+    const parts = split(text, MESSAGE_LIMIT);
+    let sent;
+    for (const [index, part] of parts.entries()) {
       const message = { chat_id: this.#chatId, link_preview_options: { is_disabled: true } };
+      if (buttons.length > 0 && index === parts.length - 1) {
+        message.reply_markup = { inline_keyboard: buttons.map(({ label, data }) => [{ text: label, callback_data: data }]) };
+      }
       try {
-        await this.#persist('sendMessage', { ...message, text: toHtml(part), parse_mode: 'HTML' }, signal);
+        sent = await this.#persist('sendMessage', { ...message, text: toHtml(part), parse_mode: 'HTML' }, signal);
       } catch (error) {
         if (error.code !== 400) throw error;
         // Разметка модели бывает неправильной, текст важнее неё.
-        await this.#persist('sendMessage', { ...message, text: part }, signal);
+        sent = await this.#persist('sendMessage', { ...message, text: part }, signal);
       }
     }
+    return sent?.message_id;
   }
 
-  /** Реакция и «печатает…» только украшают: их сбой не должен мешать разговору. */
   async react(messageId) {
-    await this.#call('setMessageReaction', {
-      chat_id: this.#chatId, message_id: messageId, reaction: [{ type: 'emoji', emoji: '👀' }],
-    }).catch(() => {});
+    await this.#decorate('setMessageReaction', { message_id: messageId, reaction: [{ type: 'emoji', emoji: '👀' }] });
   }
 
   async typing() {
-    await this.#call('sendChatAction', { chat_id: this.#chatId, action: 'typing' }).catch(() => {});
+    await this.#decorate('sendChatAction', { action: 'typing' });
+  }
+
+  async removeButtons(messageId) {
+    await this.#decorate('editMessageReplyMarkup', { message_id: messageId });
+  }
+
+  /** Снимает часики с нажатой кнопки. */
+  async acceptButton(id) {
+    await this.#decorate('answerCallbackQuery', { callback_query_id: id });
+  }
+
+  /** Украшения: их сбой не должен мешать разговору. */
+  async #decorate(method, params) {
+    await this.#call(method, { chat_id: this.#chatId, ...params }).catch(() => {});
   }
 
   /** Повторяет, пока Telegram не ответит. Отказ по существу повтором не лечится. */

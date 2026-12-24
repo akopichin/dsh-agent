@@ -31,6 +31,10 @@ test('разметка модели переводится, остальное �
   assert.equal(toHtml('# Итог\n**да** `a<b` [сайт](https://x.y) 1 < 2'),
     '<b>Итог</b>\n<b>да</b> <code>a&lt;b</code> <a href="https://x.y">сайт</a> 1 &lt; 2');
   assert.equal(toHtml('```sh\necho **a** <b>\n```'), '<pre>echo **a** &lt;b&gt;</pre>');
+  assert.equal(toHtml('Запусти ```npm test``` и **жди**'), 'Запусти <code>npm test</code> и <b>жди</b>');
+  assert.equal(toHtml('Знак ``` и текст'), 'Знак ``` и текст');
+  assert.equal(toHtml('- так:\n  ```\n  a\n  ```\nдальше'), '- так:\n<pre>  a</pre>\nдальше');
+  assert.equal(toHtml('```\nоборван'), '<pre>оборван</pre>');
 });
 
 test('длинный текст делится по абзацам, блок кода остаётся блоком', () => {
@@ -42,15 +46,17 @@ test('длинный текст делится по абзацам, блок к�
 });
 
 test('чужие сообщения не доходят, но номер обновления сдвигается', async (t) => {
-  const from = (id, text) => ({ chat: { id }, from: { id }, text, message_id: 1 });
-  const { telegram, calls } = await serve(t, (method, { offset }) => ok(offset > 5 ? [] : [
-    { update_id: 5, message: from(666, 'чужой') }, { update_id: 6, message: from(7, 'свой') }]));
+  const from = (chat, author, text) => ({ chat: { id: chat }, from: { id: author }, text, message_id: 1 });
+  const { telegram, calls } = await serve(t, (method, { offset }) => ok(offset > 3 ? [] : [
+    { update_id: 3, message: from(666, 7, 'другой чат') }, { update_id: 4, message: from(7, 666, 'другой автор') },
+    { update_id: 5, callback_query: { id: 'x', from: { id: 666 }, message: from(7, 1), data: 'd' } },
+    { update_id: 6, message: from(7, 7, 'свой') }, { update_id: 7, callback_query: { id: 'y', from: { id: 7 }, message: from(7, 1), data: 'd' } }]));
   const seen = [];
-  for await (const { id, message } of telegram.updates(0, signal())) {
-    seen.push([id, message?.text]);
-    if (seen.length === 2) break;
+  for await (const { id, message, button } of telegram.updates(0, signal())) {
+    seen.push([id, message?.text ?? button?.id]);
+    if (seen.length === 5) break;
   }
-  assert.deepEqual(seen, [[5, undefined], [6, 'свой']]);
+  assert.deepEqual(seen, [[3, undefined], [4, undefined], [5, undefined], [6, 'свой'], [7, 'y']]);
   assert.equal(calls[0].params.offset, 0);
 });
 

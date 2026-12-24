@@ -31,6 +31,7 @@
 | `src/telegram-format.js` | `toHtml(markdown)`, `split(text, limit)` |
 | `src/telegram.js` | `Telegram({ token, chatId, apiBase })`: `updates(offset, signal)`, `send(text, signal)`, `react(messageId)`, `typing()` |
 | `src/chat-bridge.js` | `ChatBridge({ sessions, telegram, state, save, cwd })`: `run(signal)` |
+| `src/owner-questions.js` | `OwnerQuestions(telegram)`: вопросы агента и разрешения, ответ из Telegram или Desktop |
 | `index.js`, `cordis.patch.yml`, `install.sh` | Плагин DSH |
 
 ## Поведение
@@ -43,6 +44,9 @@
 6. `/status` и `/heal` (прервать текущий ответ) работают без модели.
 7. Нет сети: бот ждёт и досылает по порядку. DSH перезапущен: досылает то, что появилось за это время.
 8. Длинный текст делится по абзацам, лимит Telegram 4096 знаков. Если Telegram не принял разметку, текст уходит без неё.
+
+9. Вопрос агента и запрос разрешения приходят в Telegram с кнопками и одновременно в Desktop, первый ответ закрывает вопрос с обеих сторон. На вопрос можно ответить текстом, разрешение даёт только кнопка.
+10. Кнопка закрытого вопроса уходит агенту обычной репликой, кнопка закрытого разрешения ничего не разрешает.
 
 ## Проверка
 

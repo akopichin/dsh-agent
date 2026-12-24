@@ -12,6 +12,8 @@ class FakeSessions extends EventEmitter {
   created = 0;
   cancelled = 0;
   broken = false;
+  follows = 0;
+  disconnect = new AbortController();
 
   append(type, data) {
     const event = { seq: this.log.length, type, data };
@@ -26,15 +28,24 @@ class FakeSessions extends EventEmitter {
   cancel() { this.cancelled += 1; }
 
   async prompt({ requestId, content }) {
+    this.onPrompt?.();
     if (this.broken) throw new Error('нет модели');
     if (this.log.some(({ data }) => data.source?.rpcId === requestId)) return;
     this.append('turn/start', {});
     this.append('user/message', { source: { kind: 'user', rpcId: requestId }, content });
   }
 
-  async* follow(request, signal) {
-    const live = on(this, 'event', { signal });
-    yield { type: 'snapshot', cursor: this.log.length - 1, records: this.log.map((event) => ({ type: 'event', event })) };
+  page(end, size) {
+    const start = Math.max(0, end - size);
+    return { records: this.log.slice(start, end).map((event) => ({ type: 'event', event })), hasMore: start > 0 };
+  }
+
+  async events({ beforeSeq, maxMessages }) { return this.page(beforeSeq, maxMessages); }
+
+  async* follow({ maxMessages }, signal) {
+    this.follows += 1;
+    const live = on(this, 'event', { signal: AbortSignal.any([signal, this.disconnect.signal]) });
+    yield { type: 'snapshot', cursor: this.log.length - 1, ...this.page(this.log.length, maxMessages) };
     for await (const [event] of live) yield { type: 'event', event };
   }
 
@@ -48,6 +59,7 @@ class FakeTelegram extends EventEmitter {
   sent = [];
   reactions = [];
   typings = 0;
+  removed = 0;
   pending = [];
 
   write(id, text) { this.pending.push({ id, message: { message_id: id * 10, text } }); this.emit('update'); }
@@ -60,7 +72,21 @@ class FakeTelegram extends EventEmitter {
     }
   }
 
-  async send(text) { this.sent.push(text); }
+  press(id, text, buttons, index) {
+    const markup = { inline_keyboard: buttons.map(({ label, data }) => [{ text: label, callback_data: data }]) };
+    this.pending.push({ id, button: { id: `b${id}`, data: buttons[index].data, message: { message_id: 1, text, reply_markup: markup } } });
+  }
+
+  async send(text, signal, buttons = []) {
+    if (this.refuse) { this.refuse = false; throw new Error('бот заблокирован'); }
+    this.sent.push(text);
+    this.buttons = buttons;
+    return this.sent.length;
+  }
+
+  async removeButtons() { this.removed += 1; }
+
+  async acceptButton() {}
 
   async react(id) { this.reactions.push(id); }
 
@@ -72,6 +98,7 @@ function setup(t, sessions = new FakeSessions(), saved = { ...EMPTY_CHAT }) {
   const stop = new AbortController();
   const env = { sessions, telegram, saved, stop: () => stop.abort() };
   const bridge = new ChatBridge({ sessions, telegram, state: saved, save: (state) => { env.saved = state; }, cwd: '/w', retryDelayMs: 1 });
+  env.bridge = bridge;
   env.done = bridge.run(stop.signal);
   t.after(async () => { stop.abort(); await env.done; });
   return env;
@@ -90,7 +117,7 @@ test('сообщение из Telegram получает 👀, «печатает
 
 test('разговор из Desktop виден в Telegram, служебный контекст нет', async (t) => {
   const env = setup(t);
-  await wait(() => env.saved.lastSeq !== null);
+  await wait(() => env.sessions.follows === 1);
   env.sessions.append('user/message', { source: { kind: 'user', rpcId: 'из-браузера' }, content: [{ type: 'text', text: 'вопрос' }] });
   env.sessions.append('user/message', { source: { kind: 'time-context' }, content: [{ type: 'text', text: 'время' }] });
   env.sessions.answer('ответ');
@@ -117,7 +144,7 @@ test('после перезапуска досылается пропущенн�
 
 test('ошибка и прерывание ответа видны', async (t) => {
   const env = setup(t);
-  await wait(() => env.saved.lastSeq !== null);
+  await wait(() => env.sessions.follows === 1);
   env.sessions.append('turn/end', { reason: { kind: 'error', error: { message: 'лимит' } } });
   env.sessions.append('turn/end', { reason: { kind: 'aborted' } });
   env.sessions.append('turn/end', { reason: { kind: 'interrupted' } });
@@ -140,4 +167,124 @@ test('команды работают без модели', async (t) => {
   await wait(() => telegram.typings === 1);
   telegram.write(4, '/heal');
   await wait(() => sessions.cancelled === 1);
+});
+
+test('пропущенное длиннее одной страницы досылается целиком', async (t) => {
+  const sessions = new FakeSessions();
+  for (let i = 0; i < 450; i += 1) sessions.append('assistant/message', { message: { content: [{ type: 'text', text: `${i}` }] } });
+  const { telegram } = setup(t, sessions, { ...EMPTY_CHAT, sessionId: 's1', lastSeq: 9 });
+  await wait(() => telegram.sent.length >= 440);
+  assert.deepEqual(telegram.sent, Array.from({ length: 440 }, (_, i) => `${i + 10}`));
+});
+
+test('«печатает» гаснет после ответа', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const { sessions, telegram } = setup(t);
+  telegram.write(1, 'привет');
+  await wait(() => telegram.reactions.length === 1);
+  t.mock.timers.tick(4000);
+  assert.equal(telegram.typings, 2);
+  sessions.answer('готово');
+  telegram.write(2, '/status');
+  await wait(() => telegram.sent.includes('Свободен.'));
+  t.mock.timers.tick(20000);
+  assert.equal(telegram.typings, 2);
+});
+
+test('обновление считается принятым только после передачи в DSH', async (t) => {
+  const env = setup(t);
+  let during;
+  env.sessions.onPrompt = () => { during = env.saved.nextUpdate; };
+  env.telegram.write(5, 'привет');
+  await wait(() => env.saved.nextUpdate === 6);
+  assert.equal(during, 0);
+});
+
+test('чат переживает обрыв чтения, отказ Telegram и сбой при создании', async (t) => {
+  const sessions = new FakeSessions();
+  const create = sessions.create.bind(sessions);
+  sessions.create = async () => { sessions.create = create; throw new Error('ещё не готов'); };
+  sessions.rename = async () => { throw new Error('нельзя'); };
+  const { telegram } = setup(t, sessions);
+  await wait(() => sessions.follows === 1);
+  const { disconnect } = sessions;
+  sessions.disconnect = new AbortController();
+  disconnect.abort();
+  await wait(() => sessions.follows === 2);
+  telegram.refuse = true;
+  sessions.answer('дошло');
+  telegram.write(1, '/status');
+  await wait(() => telegram.sent.length === 2);
+  assert.deepEqual(telegram.sent.toSorted(), ['Свободен.', 'дошло']);
+});
+
+const AGENT = {
+  session: {
+    id: 's1',
+    snapshotEvents: () => [{ type: 'assistant/message', data: { message: { content: [{ type: 'tool-call', id: 'c1', arguments: '{"command":"rm x"}' }] } } }],
+  },
+};
+const never = () => new Promise(() => {});
+
+async function busy(t) {
+  const env = setup(t);
+  env.telegram.write(1, 'сделай');
+  await wait(() => env.telegram.typings === 1);
+  return env;
+}
+
+test('разрешение даёт только кнопка, владелец видит команду', async (t) => {
+  const { bridge, telegram, sessions } = await busy(t);
+  const decision = bridge.approve({ agent: AGENT, toolName: 'bash', callId: 'c1', reason: 'надо' }, never);
+  await wait(() => telegram.sent.length === 1);
+  assert.match(telegram.sent[0], /bash[\s\S]*надо[\s\S]*rm x/);
+  const { buttons } = telegram;
+  telegram.write(2, 'да');
+  await wait(() => sessions.log.some(({ data }) => data.source?.rpcId === 'tg-2-20'));
+  telegram.press(3, '', buttons, 0);
+  assert.equal(await decision, 'allowed-once');
+  assert.equal(telegram.removed, 1);
+  assert.equal(telegram.typings, 2);
+
+  telegram.press(4, '', buttons, 0);
+  await wait(() => telegram.sent.length === 2);
+  assert.match(telegram.sent[1], /уже закрыт/);
+});
+
+test('на вопросы отвечают кнопкой и текстом, поздняя кнопка уходит репликой', async (t) => {
+  const { bridge, telegram, sessions } = await busy(t);
+  const questions = [{ id: 'a', question: 'Цвет?', options: [{ label: 'красный' }, { label: 'синий', description: 'как небо' }] }, { id: 'b', question: 'Имя?' }];
+  const answer = bridge.answer({ agent: AGENT, questions }, never);
+  await wait(() => telegram.sent.length === 1);
+  const { buttons } = telegram;
+  telegram.press(2, 'Цвет?', buttons, 1);
+  await wait(() => telegram.sent.length === 2);
+  telegram.write(3, 'Вася');
+  assert.deepEqual(await answer, { answers: [{ id: 'a', selected: ['синий'] }, { id: 'b', selected: [], custom: 'Вася' }] });
+
+  telegram.press(4, 'Цвет?', buttons, 0);
+  await wait(() => sessions.log.some(({ data }) => /«Цвет\?»: красный/.test(data.content?.[0].text)));
+});
+
+test('ответ из Desktop закрывает вопрос в Telegram, закрытый Desktop не мешает', async (t) => {
+  const { bridge, telegram } = await busy(t);
+  const desktop = Promise.withResolvers();
+  const request = { agent: AGENT, toolName: 'bash' };
+  const first = bridge.approve(request, () => desktop.promise);
+  await wait(() => telegram.sent.length === 1);
+  desktop.resolve('rejected');
+  assert.equal(await first, 'rejected');
+  assert.equal(request.signal.aborted, true);
+  await wait(() => telegram.removed === 1 && telegram.typings === 2);
+
+  const second = bridge.approve({ agent: AGENT, toolName: 'bash' }, async () => 'unavailable');
+  await wait(() => telegram.sent.length === 2);
+  telegram.press(2, '', telegram.buttons, 1);
+  assert.equal(await second, 'rejected');
+});
+
+test('вопросы чужих сессий остаются в Desktop', async (t) => {
+  const { bridge, telegram } = await busy(t);
+  assert.equal(await bridge.approve({ agent: { session: { id: 'другая' } } }, async () => 'rejected'), 'rejected');
+  assert.equal(telegram.sent.length, 0);
 });
