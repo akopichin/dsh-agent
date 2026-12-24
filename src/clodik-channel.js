@@ -41,6 +41,8 @@ export class ClodikChannel extends EventEmitter {
   #turn = null;
   /** Текст, который Claude пишет сам, когда завершилась его фоновая команда. */
   #background = '';
+  /** Последний сбой сети вне реплики, после которого Claude ещё ничего не написал. */
+  #backgroundFailure = null;
 
   constructor({
     id, cwd, root = path.join(os.homedir(), '.dsh-agent/workers'), command = ['clodik', '--acp'], env = process.env,
@@ -268,16 +270,24 @@ export class ClodikChannel extends EventEmitter {
     this.lastActivityAt = new Date();
     const { update } = params;
     this.#dir.log({ type: 'update', update });
+    this.emit('update', update);
     const failure = sessionFailure(update);
-    // Вне реплики повторить некому: о сдавшемся Claude узнаёт владелец канала.
-    if (failure?.severity === 'error' && !this.busy) this.emit('stopped', failure.title);
-    else if (failure) this.#reportWaiting(failure);
-    if (WORK_UPDATES.has(update.sessionUpdate) && !this.#state.sessionUsed) this.#save({ sessionUsed: true });
+    if (failure) {
+      this.#reportWaiting(failure);
+      if (!this.busy) this.#backgroundFailure = failure.title;
+    }
+    if (WORK_UPDATES.has(update.sessionUpdate)) {
+      this.#backgroundFailure = null;
+      if (!this.#state.sessionUsed) this.#save({ sessionUsed: true });
+    }
     if (this.#turn) this.#turn.text = extendAnswer(this.#turn.text, update);
     else this.#background = extendAnswer(this.#background, update);
     const origin = update._meta?.['_claude/origin']?.kind;
-    if (origin !== undefined && origin !== 'human') this.#finishBackground();
-    this.emit('update', update);
+    if (origin === undefined || origin === 'human') return;
+    this.#finishBackground();
+    // Claude сдался, а вне реплики повторить некому: об этом узнаёт владелец канала.
+    if (this.#backgroundFailure !== null) this.emit('stopped', this.#backgroundFailure);
+    this.#backgroundFailure = null;
   }
 
   #finishBackground() {

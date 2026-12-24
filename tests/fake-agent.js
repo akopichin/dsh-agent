@@ -82,8 +82,11 @@ async function prompt(id, { sessionId, prompt: blocks }) {
   }
   if (text.startsWith('итог без сети')) {
     done();
-    const _meta = { jetbrains: { air: { version: 1, sessionFailure: { severity: 'error', title: 'нет сети', actions: ['retry'] } } } };
-    return send({ method: 'session/update', params: { sessionId, update: { sessionUpdate: 'session_info_update', _meta } } });
+    const _meta = { jetbrains: { air: { version: 1, sessionFailure: { severity: 'warning', title: 'нет сети', actions: [] } } } };
+    send({ method: 'session/update', params: { sessionId, update: { sessionUpdate: 'session_info_update', _meta } } });
+    // Сдавшись, настоящий адаптер присылает только конец фонового ответа, без ошибки.
+    return send({ method: 'session/update',
+      params: { sessionId, update: { sessionUpdate: 'usage_update', _meta: { '_claude/origin': { kind: 'task-notification' } } } } });
   }
   if (text.startsWith('начало фона')) {
     done();
