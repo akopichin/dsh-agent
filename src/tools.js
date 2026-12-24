@@ -39,9 +39,8 @@ const TOOLS = {
       text: text('Строки «Состояние», «Сейчас», «Сделано», «Проблемы», «Жду от владельца»'),
     }, (args, task) => { tasks.progress(task, args.text); return 'Записано.'; }),
     tool('ask_owner', 'Задать вопрос владельцу. Ответ придёт отдельной репликой.', {
-      text: text('Вопрос'),
-      quote_clodik: flag('Приложить последнее сообщение clodik дословно. Обязательно, если вопрос задал он'),
-    }, (args, task) => { tasks.askOwner(task, { text: args.text, quoteClodik: args.quote_clodik }); return 'Вопрос отправлен.'; }),
+      text: text('Вопрос своими словами. Последнее сообщение clodik приложится само, дословно'),
+    }, (args, task) => { tasks.askOwner(task, args.text); return 'Вопрос отправлен.'; }),
     tool('task_finish', 'Закончить задачу: clodik закрывается, владелец получает итог.', {
       ok: flag('Задача выполнена'), result: text('Итог: что сделано, как проверено, что осталось владельцу'),
     }, async (args, task) => { await tasks.finish(task, args); return 'Задача закрыта.'; }),

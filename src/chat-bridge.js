@@ -4,6 +4,8 @@ import { OwnerQuestions } from './owner-questions.js';
 import { eventIdOf } from './tasks.js';
 
 const TELEGRAM_REQUEST = /^tg-/;
+/** Id задачи стоит в начале и в конце вопроса: длинный вопрос Telegram получает частями. */
+const TASK_QUESTION = /^❓ Вопрос по задаче .*\(([\da-f]{8})\)$|^↩️ .*\(([\da-f]{8})\)$/m;
 const HOST_BUTTON = /^host:([\da-f]+):(\w+)$/;
 const MAIN_PRESET = 'dsh-agent-main';
 // Telegram гасит «печатает…» через 5 секунд.
@@ -46,7 +48,7 @@ export class ChatBridge {
    * show(sessionId, папка) добавляет разговор в список Desktop, повтор безвреден.
    * transcribe(звук, signal) возвращает текст голосового.
    * decide(id, ответ) принимает решение по команде на Mac, false: вопрос уже закрыт.
-   * tasks: получает seenByMain(id реплики) и mainReady().
+   * tasks: получает seenByMain(id реплики), mainReady() и ownerAnswer(id задачи, текст).
    * commands: { '/имя': () => текст ответа }, работают без модели.
    */
   constructor({ sessions, telegram, state, save, cwd, commands = {}, tasks, show = async () => {}, transcribe, decide = () => false, log = () => {}, retryDelayMs = 2000 }) {
@@ -149,8 +151,17 @@ export class ChatBridge {
     if (text === '/heal' && !this.#busy) return this.#telegram.send('Сейчас нечего прерывать.', signal);
     // О прерванном ответе сообщит само событие turn/end.
     if (text === '/heal') return this.#sessions.cancel({ sessionId: this.#state.sessionId });
-    if (this.#questions.takeText(message)) return undefined;
+    if (await this.#answerTask(message, text, signal) || this.#questions.takeText(message)) return undefined;
     return this.#prompt(`tg-${updateId}-${message.message_id}`, [{ type: 'text', text }], signal);
+  }
+
+  /** Реплай на вопрос по задаче уходит в неё, минуя главного. false: это обычное сообщение. */
+  async #answerTask({ reply_to_message: question }, text, signal) {
+    const [, first, last] = (question?.from?.is_bot && TASK_QUESTION.exec(question.text)) || [];
+    if (!first && !last) return false;
+    const result = await this.#tasks.ownerAnswer(first ?? last, text).catch((error) => `Не передал: ${error.message}`);
+    await this.#telegram.send(result, signal);
+    return true;
   }
 
   async #receiveImage(updateId, { message_id: messageId, caption }, { fileId, mediaType }, signal) {
@@ -181,7 +192,7 @@ export class ChatBridge {
     }
     if (text === '') return this.#telegram.send('В голосовом не слышно речи.', signal);
     await this.#telegram.send(`🎤 ${text}`, signal, { plain: true });
-    if (this.#questions.takeText({ ...message, text })) return undefined;
+    if (await this.#answerTask(message, text, signal) || this.#questions.takeText({ ...message, text })) return undefined;
     const content = [{ type: 'text', text }];
     if (message.caption) content.push({ type: 'text', text: message.caption });
     return this.#prompt(`tg-${updateId}-${message.message_id}`, content, signal);

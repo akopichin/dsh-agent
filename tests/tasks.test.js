@@ -107,7 +107,7 @@ test('задача проходит путь от поручения до ито
   await wait(() => env.sessions.to('ведущий1').length === 2);
   assert.match(env.sessions.to('ведущий1')[1], /Нужен `push` в \*\*main\*\*\?/);
 
-  await env.leader('ask_owner', { text: 'Разрешаешь?', quote_clodik: true });
+  await env.leader('ask_owner', { text: 'Разрешаешь?' });
   await wait(() => env.sessions.to('главный').length === 1);
   assert.match(env.sessions.to('главный')[0], /❓[^]*Разрешаешь\?[^]*Нужен `push` в \*\*main\*\*\?/);
 
@@ -159,7 +159,7 @@ test('после перезапуска задача продолжается с
   await first.begin();
   await first.leader('clodik_send', { text: 'раз' });
   first.sessions.failing.add('главный');
-  await first.leader('ask_owner', { text: 'вопрос до сбоя', quote_clodik: false });
+  await first.leader('ask_owner', { text: 'вопрос до сбоя' });
   await first.close();
   assert.equal(first.sessions.to('ведущий1').length, 1);
 
@@ -207,7 +207,7 @@ test('реплика, застрявшая в очереди главного д
   const first = setup(t);
   await first.begin();
   first.sessions.parked = true;
-  await first.leader('ask_owner', { text: 'важно', quote_clodik: false });
+  await first.leader('ask_owner', { text: 'важно' });
   await wait(() => first.sessions.to('главный').length === 1);
   await first.close();
 
@@ -234,7 +234,7 @@ test('повтор доставки идёт с тем же requestId', async (t
     if (ids.length === 1) throw new Error('ответ потерян');
     return prompt.call(this, request);
   };
-  await env.leader('ask_owner', { text: 'x', quote_clodik: false });
+  await env.leader('ask_owner', { text: 'x' });
   await wait(() => env.sessions.to('главный').length === 1);
   assert.equal(ids.length, 2);
   assert.equal(ids[0], ids[1]);
@@ -258,7 +258,7 @@ test('замолчавшего ведущего плагин сначала сп
   await wait(() => env.sessions.to('главный').length === 1);
   assert.match(env.sessions.to('главный')[0], /может стоять/);
 
-  await env.leader('ask_owner', { text: 'как быть?', quote_clodik: false });
+  await env.leader('ask_owner', { text: 'как быть?' });
   finish();
   for (const kind of ['blocked', 'max-tokens']) env.sessions.end('ведущий1', { kind });
   await wait(() => env.sessions.to('главный').length === 4);
@@ -271,16 +271,15 @@ test('замолчавшего ведущего плагин сначала сп
 test('в вопрос попадают слова clodik, которые ведущий прочитал, а не последние', async (t) => {
   const env = setup(t);
   await env.begin();
-  await assert.rejects(env.leader('ask_owner', { text: '?', quote_clodik: true }), /приложить нечего/);
   await env.leader('clodik_send', { text: 'раз' });
   env.channels[0].answer('Нужен push?');
   await wait(() => env.sessions.to('ведущий1').length === 2 && !env.store.leaderHasUnseen(env.store.activeTasks()[0].id));
   env.sessions.parked = true;
   env.channels[0].emit('message', 'тесты прошли');
   await wait(() => env.sessions.to('ведущий1').length === 3);
-  await env.leader('ask_owner', { text: 'Разрешаешь?', quote_clodik: true });
+  await env.leader('ask_owner', { text: 'Разрешаешь?' });
   await wait(() => env.sessions.to('главный').length === 1);
-  assert.match(env.sessions.to('главный')[0], /Нужен push\?$/);
+  assert.match(env.sessions.to('главный')[0], /Нужен push\?\n\n↩️/);
 });
 
 test('после паузы ведущие продолжают сами', async (t) => {
@@ -333,4 +332,26 @@ test('команда на Mac: ведущий ждёт её, итог сверя
   await find('main', 'agree').execute({ task: '', repo: '/r', actions: 'push_branch, tag' }, {});
   await find('main', 'agree').execute({ task: 'a', repo: '/r', actions: 'merge' }, {});
   assert.deepEqual(calls, [[null, '/r', ['push_branch', 'tag']], [{ id: 'a' }, '/r', ['merge']]]);
+});
+
+test('ответ владельца реплаем уходит прямо clodik, а до его первого слова ведущему', async (t) => {
+  const env = setup(t);
+  const task = await env.begin();
+  await env.leader('ask_owner', { text: 'с чего начать?' });
+  assert.match(await env.tasks.ownerAnswer(task.id, 'с тестов'), /ведущему/);
+  await wait(() => env.sessions.to('ведущий1').at(-1).endsWith('с тестов'));
+
+  await env.leader('clodik_send', { text: 'раз' });
+  env.channels[0].answer('А или Б?');
+  await wait(() => env.sessions.to('ведущий1').at(-1).includes('А или Б?'));
+  await wait(() => !env.store.leaderHasUnseen(task.id));
+  await env.leader('ask_owner', { text: 'выбери' });
+  await wait(() => env.sessions.to('главный').length === 2);
+  assert.match(env.sessions.to('главный')[1], /А или Б\?/);
+  assert.match(await env.tasks.ownerAnswer(task.id, ' Б, но *позже* '), /clodik/);
+  assert.ok(env.channels[0].asked.at(-1).endsWith('\n\n Б, но *позже* '));
+  assert.equal(env.store.task(task.id).waits_owner, 0);
+  await wait(() => /ему не пересылай[^]*Б, но/.test(env.sessions.to('ведущий1').at(-1)));
+  env.tasks.stop(task.id);
+  await assert.rejects(env.tasks.ownerAnswer(task.id, 'ещё'), /активной задачи нет/);
 });

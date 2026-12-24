@@ -143,13 +143,25 @@ export class Tasks {
     fs.writeFileSync(path.join(this.#dir(task), 'progress.md'), `${text}\n`);
   }
 
-  /** Вопрос владельцу. Прочитанные ведущим слова clodik плагин прикладывает сам, чтобы модель их не пересказала. */
-  askOwner(task, { text, quoteClodik }) {
-    const words = quoteClodik && this.#store.lastSeenClodik(task.id);
-    if (words === undefined) throw new Error('clodik ещё ничего не писал, приложить нечего');
+  /** Вопрос владельцу. Прочитанные ведущим слова clodik прикладываются всегда: пересказ модели мог их исказить. */
+  askOwner(task, text) {
+    const words = this.#store.lastSeenClodik(task.id);
     const quote = words ? `\n\nСлова clodik дословно:\n\n${words}` : '';
     this.#store.setWaitsOwner(task.id, true);
-    this.#notify(task, 'main', `❓ Вопрос по задаче «${task.title}» (${task.id})\n\n${text}${quote}`);
+    this.#notify(task, 'main', `❓ Вопрос по задаче «${task.title}» (${task.id})\n\n${text}${quote}\n\n↩️ Ответ реплаем в Telegram уйдёт дословно, минуя помощника (${task.id})`);
+  }
+
+  /** Ответ владельца реплаем на вопрос: модели его не пересказывают. Возвращает, кому он ушёл. */
+  async ownerAnswer(id, text) {
+    const task = this.#active(this.#store.task(id));
+    if (this.#store.lastSeenClodik(id) === undefined) {
+      this.message(id, text);
+      return 'Передал ведущему дословно: clodik в этой задаче ещё не начинал.';
+    }
+    await this.sendClodik(task, `[ответ владельца, дословно]\n\n${text}`);
+    this.#store.setWaitsOwner(id, false);
+    this.#notify(task, 'leader', `[владелец ответил прямо clodik, ему не пересылай]\n\n${text}`);
+    return 'Передал clodik дословно.';
   }
 
   /** Возвращается сразу, ответ clodik придёт ведущему отдельной репликой. */
