@@ -3,13 +3,15 @@ import { randomUUID } from 'node:crypto';
 const ALLOW = 'Разрешить один раз';
 const REJECT = 'Отклонить';
 const BUTTON = /^(question|approval):([\w-]+):(\d+)$/;
-const DETAILS_LIMIT = 2500;
+// Длиннее с телефона не прочитать, а разрешать непрочитанное нельзя.
+const DETAILS_LIMIT = 10_000;
 
 /** Вопросы агента владельцу. Ответить можно в Telegram или в Desktop, засчитывается первый ответ. */
 export class OwnerQuestions {
   #telegram;
-  /** Открытые вопросы: id → { kind, options, answer(value) }. */
+  /** Открытые вопросы: id → { kind, options, answer(value), sentAt }. */
   #open = new Map();
+  #closed = new AbortController();
 
   constructor(telegram) {
     this.#telegram = telegram;
@@ -19,12 +21,23 @@ export class OwnerQuestions {
     return this.#open.size > 0;
   }
 
+  /** Бот останавливается: открытые вопросы остаются в Desktop. */
+  close() {
+    this.#closed.abort();
+  }
+
   /** Разрешение на действие: только кнопкой, чтобы случайное «да» ничего не разрешило. */
   approve(request, next) {
-    const details = toolArguments(request).slice(0, DETAILS_LIMIT);
-    const text = [`🔐 Разрешить ${request.toolName}?`, request.reason, details && `\`\`\`\n${details}\n\`\`\``].filter(Boolean).join('\n\n');
+    const details = toolArguments(request);
+    const shown = details !== '' && details.length <= DETAILS_LIMIT;
+    const text = [
+      `🔐 Разрешить ${request.toolName}?`,
+      request.reason,
+      shown ? details : 'Здесь не могу показать, что именно будет сделано. Разрешить можно только в Desktop.',
+    ].filter(Boolean).join('\n\n');
+    const options = shown ? [ALLOW, REJECT] : [REJECT];
     return this.#either(request, next, async (signal) => {
-      const { option } = await this.#ask({ kind: 'approval', text, options: [ALLOW, REJECT] }, signal);
+      const { option } = await this.#ask({ kind: 'approval', text, options, plain: true }, signal);
       return option === ALLOW ? 'allowed-once' : 'rejected';
     });
   }
@@ -42,9 +55,9 @@ export class OwnerQuestions {
     });
   }
 
-  /** Текст владельца отвечает на открытый вопрос. false: вопроса нет, это обычная реплика. */
-  takeText(text) {
-    const question = [...this.#open.values()].find(({ kind }) => kind === 'question');
+  /** Текст отвечает на вопрос, только если написан после него. false: это обычная реплика. */
+  takeText({ text, date }) {
+    const question = [...this.#open.values()].find(({ kind, sentAt }) => kind === 'question' && date > sentAt);
     question?.answer({ text });
     return question !== undefined;
   }
@@ -62,18 +75,29 @@ export class OwnerQuestions {
     const signal = request.signal ? AbortSignal.any([request.signal, settled.signal]) : settled.signal;
     // Тот же запрос уходит в Desktop: этот сигнал закроет там карточку, если ответ пришёл из Telegram.
     request.signal = signal;
-    const phone = askOwner(signal);
+    const phone = askOwner(AbortSignal.any([signal, this.#closed.signal]));
+    const desktop = Promise.resolve().then(next);
     try {
-      return await Promise.race([phone, desktopAnswer(next, phone)]);
+      return await Promise.race([
+        // Telegram отказал: остаётся Desktop.
+        phone.catch((error) => (signal.aborted ? Promise.reject(error) : desktop)),
+        // Desktop закрыт: остаётся Telegram.
+        desktop.then(
+          (answer) => (answer === 'unavailable' ? phone.catch(() => answer) : answer),
+          (error) => (error.code === 'NO_PROVIDER' ? phone.catch(() => Promise.reject(error)) : Promise.reject(error)),
+        ),
+      ]);
     } finally {
       settled.abort();
     }
   }
 
-  async #ask({ kind, text, options }, signal) {
+  async #ask({ kind, text, options, plain = false }, signal) {
     const id = randomUUID();
+    const question = { kind, options, sentAt: Infinity };
     const reply = new Promise((resolve, reject) => {
-      this.#open.set(id, { kind, options, answer: resolve });
+      question.answer = resolve;
+      this.#open.set(id, question);
       signal.addEventListener('abort', () => {
         this.#open.delete(id);
         reject(signal.reason);
@@ -81,27 +105,17 @@ export class OwnerQuestions {
     });
     // Вопрос могут закрыть, пока он ещё отправляется.
     reply.catch(() => {});
-    let messageId;
+    let sent;
     try {
       signal.throwIfAborted();
       const buttons = options.map((label, index) => ({ label, data: `${kind}:${id}:${index}` }));
-      messageId = await this.#telegram.send(text, signal, buttons);
+      sent = await this.#telegram.send(text, signal, { buttons, plain });
+      question.sentAt = sent.date;
       return await reply;
     } finally {
       this.#open.delete(id);
-      if (messageId && options.length > 0) this.#telegram.removeButtons(messageId);
+      if (sent && options.length > 0) this.#telegram.removeButtons(sent.message_id);
     }
-  }
-}
-
-/** Если Desktop закрыт, ответа оттуда не будет: остаётся Telegram. */
-async function desktopAnswer(next, phone) {
-  try {
-    const answer = await next();
-    return answer === 'unavailable' ? await phone : answer;
-  } catch (error) {
-    if (error.code === 'NO_PROVIDER') return phone;
-    throw error;
   }
 }
 

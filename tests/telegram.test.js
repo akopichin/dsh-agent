@@ -75,6 +75,16 @@ test('неправильная разметка не мешает тексту �
   assert.equal(calls.at(-1).params.text, '**текст**');
 });
 
+test('буквальный текст доходит целиком и без разметки, кнопки под последней частью', async (t) => {
+  const { telegram, calls } = await serve(t, () => ok({ message_id: 1, date: 5 }));
+  const text = `**a** \`b\` [x](https://y.z)\n\n${' ```\n'.repeat(1500)}конец`;
+  const sent = await telegram.send(text, signal(), { plain: true, buttons: [{ label: 'Да', data: 'd' }] });
+  assert.equal(calls.map(({ params }) => params.text).join(''), text);
+  assert.ok(calls.every(({ params }) => params.parse_mode === undefined));
+  assert.deepEqual(calls.map(({ params }) => params.reply_markup !== undefined), [false, false, true]);
+  assert.equal(sent.date, 5);
+});
+
 test('отказ показывает причину без токена, украшения не бросают ошибок', async (t) => {
   const { telegram } = await serve(t, () => ({ ok: false, error_code: 403, description: 'bot was blocked' }));
   await assert.rejects(telegram.send('привет', signal()), (error) => /blocked/.test(error.message) && !/СЕКРЕТ/.test(error.stack));

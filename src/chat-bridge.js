@@ -51,6 +51,7 @@ export class ChatBridge {
       this.#keep(signal, () => this.#fromTelegram(signal)),
       this.#keep(signal, () => this.#toTelegram(signal)),
     ]);
+    this.#questions.close();
     this.#setBusy(false);
   }
 
@@ -114,7 +115,7 @@ export class ChatBridge {
     if (text === '/heal' && !this.#busy) return this.#telegram.send('Сейчас нечего прерывать.', signal);
     // О прерванном ответе сообщит само событие turn/end.
     if (text === '/heal') return this.#sessions.cancel({ sessionId: this.#state.sessionId });
-    if (this.#questions.takeText(text)) return this.#telegram.react(message.message_id);
+    if (this.#questions.takeText(message)) return this.#telegram.react(message.message_id);
     return this.#prompt(`tg-${updateId}-${message.message_id}`, text, signal);
   }
 
@@ -166,7 +167,8 @@ export class ChatBridge {
     }
     for (const event of events) await this.#deliver(event, signal);
     const lastTurn = events.findLast(({ type }) => type === 'turn/start' || type === 'turn/end');
-    this.#setBusy(lastTurn?.type === 'turn/start');
+    // Без него ответ длиннее страницы, и прежнее состояние верно.
+    if (lastTurn) this.#setBusy(lastTurn.type === 'turn/start');
   }
 
   async #deliver(event, signal) {

@@ -62,7 +62,7 @@ class FakeTelegram extends EventEmitter {
   removed = 0;
   pending = [];
 
-  write(id, text) { this.pending.push({ id, message: { message_id: id * 10, text } }); this.emit('update'); }
+  write(id, text, date = 100 + id) { this.pending.push({ id, message: { message_id: id * 10, text, date } }); this.emit('update'); }
 
   async* updates(offset, signal) {
     let next = offset;
@@ -77,11 +77,12 @@ class FakeTelegram extends EventEmitter {
     this.pending.push({ id, button: { id: `b${id}`, data: buttons[index].data, message: { message_id: 1, text, reply_markup: markup } } });
   }
 
-  async send(text, signal, buttons = []) {
-    if (this.refuse) { this.refuse = false; throw new Error('бот заблокирован'); }
+  async send(text, signal, { buttons = [] } = {}) {
+    if (this.refuse > 0) { this.refuse -= 1; throw new Error('бот заблокирован'); }
+    await this.network;
     this.sent.push(text);
     this.buttons = buttons;
-    return this.sent.length;
+    return { message_id: this.sent.length, date: 100 };
   }
 
   async removeButtons() { this.removed += 1; }
@@ -211,7 +212,7 @@ test('чат переживает обрыв чтения, отказ Telegram �
   sessions.disconnect = new AbortController();
   disconnect.abort();
   await wait(() => sessions.follows === 2);
-  telegram.refuse = true;
+  telegram.refuse = 1;
   sessions.answer('дошло');
   telegram.write(1, '/status');
   await wait(() => telegram.sent.length === 2);
@@ -277,10 +278,56 @@ test('ответ из Desktop закрывает вопрос в Telegram, за�
   assert.equal(request.signal.aborted, true);
   await wait(() => telegram.removed === 1 && telegram.typings === 2);
 
-  const second = bridge.approve({ agent: AGENT, toolName: 'bash' }, async () => 'unavailable');
+  const second = bridge.approve({ agent: AGENT, toolName: 'bash', callId: 'c1' }, async () => 'unavailable');
   await wait(() => telegram.sent.length === 2);
   telegram.press(2, '', telegram.buttons, 1);
   assert.equal(await second, 'rejected');
+});
+
+test('без видимой команды кнопки «Разрешить» нет', async (t) => {
+  const { bridge, telegram } = await busy(t);
+  const long = { session: { ...AGENT.session, snapshotEvents: () => [{ type: 'assistant/message', data: { message: { content: [{ type: 'tool-call', id: 'c1', arguments: 'я'.repeat(20_000) }] } } }] } };
+  for (const [index, request] of [{ agent: AGENT, callId: 'c1:ptc:1' }, { agent: long, callId: 'c1' }].entries()) {
+    const decision = bridge.approve({ ...request, toolName: 'bash' }, never);
+    await wait(() => telegram.sent.length === index + 1);
+    assert.match(telegram.sent[index], /только в Desktop/);
+    assert.deepEqual(telegram.buttons.map(({ label }) => label), ['Отклонить']);
+    telegram.press(index + 2, '', telegram.buttons, 0);
+    assert.equal(await decision, 'rejected');
+  }
+});
+
+test('отказ Telegram и остановка бота оставляют вопрос в Desktop', async (t) => {
+  const env = await busy(t);
+  const desktop = Promise.withResolvers();
+  env.telegram.refuse = 1;
+  const refused = env.bridge.approve({ agent: AGENT, toolName: 'bash' }, () => desktop.promise);
+  const request = { agent: AGENT, toolName: 'bash' };
+  await wait(() => env.telegram.refuse === 0);
+  const stopped = env.bridge.approve(request, () => desktop.promise);
+  await wait(() => env.telegram.sent.length === 1);
+  env.stop();
+  await env.done;
+  assert.equal(request.signal.aborted, false);
+  desktop.resolve('allowed-once');
+  assert.deepEqual(await Promise.all([refused, stopped]), ['allowed-once', 'allowed-once']);
+  env.telegram.refuse = 1;
+  assert.equal(await env.bridge.approve({ agent: AGENT, toolName: 'bash' }, async () => 'unavailable'), 'unavailable');
+});
+
+test('реплика, написанная до показа вопроса, не становится ответом', async (t) => {
+  const { bridge, telegram, sessions } = await busy(t);
+  const network = Promise.withResolvers();
+  telegram.network = network.promise;
+  const answer = bridge.answer({ agent: AGENT, questions: [{ id: 'a', question: 'Удалить?' }] }, never);
+  telegram.write(2, 'пока сети нет', 90);
+  await wait(() => sessions.log.some(({ data }) => data.source?.rpcId === 'tg-2-20'));
+  network.resolve();
+  await wait(() => telegram.sent.length === 1);
+  telegram.write(3, 'написано раньше вопроса', 99);
+  await wait(() => sessions.log.some(({ data }) => data.source?.rpcId === 'tg-3-30'));
+  telegram.write(4, 'да');
+  assert.equal((await answer).answers[0].custom, 'да');
 });
 
 test('вопросы чужих сессий остаются в Desktop', async (t) => {

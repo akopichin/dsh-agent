@@ -6,6 +6,7 @@ const POLL_SECONDS = 50;
 const REQUEST_TIMEOUT_MS = 20_000;
 // Лимит Telegram 4096 знаков, запас на разметку.
 const MESSAGE_LIMIT = 3500;
+const PLAIN_PART = new RegExp(`[^]{1,${MESSAGE_LIMIT}}`, 'g');
 
 /** Telegram отказал. Сбой сети выглядит иначе: это обычная ошибка fetch. */
 class TelegramError extends Error {
@@ -44,26 +45,32 @@ export class Telegram {
   }
 
   /**
-   * Возвращает id последнего сообщения, когда всё дошло: пропавшую сеть пережидает.
-   * buttons: [{ label, data }], встают под последней частью текста.
+   * Возвращает последнее сообщение, когда всё дошло: пропавшую сеть пережидает.
+   * buttons: [{ label, data }], встают под последней частью текста. plain: показать текст буквально, без разметки.
    */
-  async send(text, signal, buttons = []) {
-    const parts = split(text, MESSAGE_LIMIT);
+  async send(text, signal, { buttons = [], plain = false } = {}) {
+    const parts = plain ? text.match(PLAIN_PART) : split(text, MESSAGE_LIMIT);
     let sent;
     for (const [index, part] of parts.entries()) {
       const message = { chat_id: this.#chatId, link_preview_options: { is_disabled: true } };
       if (buttons.length > 0 && index === parts.length - 1) {
         message.reply_markup = { inline_keyboard: buttons.map(({ label, data }) => [{ text: label, callback_data: data }]) };
       }
+      sent = await this.#sendPart(message, part, plain, signal);
+    }
+    return sent;
+  }
+
+  async #sendPart(message, text, plain, signal) {
+    if (!plain) {
       try {
-        sent = await this.#persist('sendMessage', { ...message, text: toHtml(part), parse_mode: 'HTML' }, signal);
+        return await this.#persist('sendMessage', { ...message, text: toHtml(text), parse_mode: 'HTML' }, signal);
       } catch (error) {
-        if (error.code !== 400) throw error;
         // Разметка модели бывает неправильной, текст важнее неё.
-        sent = await this.#persist('sendMessage', { ...message, text: part }, signal);
+        if (error.code !== 400) throw error;
       }
     }
-    return sent?.message_id;
+    return this.#persist('sendMessage', { ...message, text }, signal);
   }
 
   async react(messageId) {
