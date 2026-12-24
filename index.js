@@ -4,6 +4,7 @@ import path from 'node:path';
 
 import { ChatBridge, EMPTY_CHAT } from './src/chat-bridge.js';
 import { ClodikChannel } from './src/clodik-channel.js';
+import { fixImageLimit } from './src/image-limit.js';
 import { readJson, writeJson } from './src/json-file.js';
 import { Store } from './src/store.js';
 import { Tasks } from './src/tasks.js';
@@ -11,7 +12,7 @@ import { Telegram } from './src/telegram.js';
 import { describe } from './src/tools.js';
 
 export const name = 'dsh-agent';
-export const inject = ['sessionController', 'workspaceRegistry'];
+export const inject = ['sessionController', 'workspaceRegistry', 'attachments'];
 
 const HELLO = '👋 Помощник подключён. Поздоровайся с владельцем одной строкой.';
 
@@ -84,6 +85,7 @@ function start(ctx, root, config, log) {
     await tasks.close();
     store.close();
   });
+  ctx.effect(() => fixImageLimit(ctx.attachments));
   ctx.provide('dshAgentTasks', tasks);
   // Впереди Desktop: он забирает запрос себе и дальше не передаёт.
   ctx.on('approval/request', (request, next) => bridge.approve(request, next), { prepend: true });
