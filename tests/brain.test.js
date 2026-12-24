@@ -102,3 +102,26 @@ test('без запасной или на ней самой плагин соо�
   for (let i = 0; i < 3; i += 1) await env.fail('главный', 'сеть');
   assert.match(env.told[1], /deepseek\/chat не отвечает 3 раза/);
 });
+
+test('запасная недоступна: одно сообщение и никаких новых запросов', async (t) => {
+  const env = setup(t);
+  await env.brain.setBackup('chat');
+  env.broken = ['главный', 'ведущий'];
+  for (let i = 0; i < 5; i += 1) await env.fail('главный');
+  await settle();
+  assert.deepEqual(env.retried, []);
+  assert.equal(env.told.length, 1);
+  assert.match(env.told[0], /перейти на запасную не получилось: разговор удалён/);
+  await assert.rejects(env.brain.use('chat'), /разговор удалён/);
+  env.broken = [];
+  await env.brain.use('chat');
+  assert.deepEqual(env.retried, ['главный']);
+});
+
+test('две сессии отказали одновременно: модель меняется один раз', async (t) => {
+  const env = setup(t);
+  await env.brain.setBackup('chat');
+  for (let i = 0; i < 3; i += 1) await Promise.all([env.fail('главный'), env.fail('ведущий')]);
+  assert.equal(env.told.length, 1);
+  assert.deepEqual(env.retried, ['главный', 'ведущий']);
+});

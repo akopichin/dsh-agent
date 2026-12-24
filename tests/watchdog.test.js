@@ -136,10 +136,11 @@ test('DSH работает без плагина: сторож сообщает 
   env.ps(env.window + env.plugins(777));
   env.run(30);
   assert.equal(env.read('killed'), '');
-  assert.match(env.told()[0], /помощник в нём выключен/);
-  env.close();
-  env.run(12);
-  assert.equal(env.read('killed'), '');
+  assert.deepEqual(env.told(), ['⚠️ DSH работает, но помощник в нём выключен. Сам я его не трогаю.']);
+  // Владелец закрыл DSH, в котором помощника нет.
+  env.ps('');
+  env.run(3);
+  assert.equal(env.opened(), 0);
 });
 
 test('после трёх запусков за час сторож сдаётся до часа спокойной работы, сообщения ждут сети', (t) => {
@@ -156,7 +157,10 @@ test('после трёх запусков за час сторож сдаётс
   env.run();
   assert.equal(env.told().length, 4);
   assert.match(env.told()[3], /больше его не поднимаю/);
-  env.run();
+  // Владелец открыл DSH сам, плагины снова упали: окно с ошибкой остаётся.
+  env.ps(env.window);
+  env.run(8);
+  assert.equal(env.read('killed'), '');
   assert.equal(env.told().length, 4);
   env.ps(env.window + env.plugins());
   env.mark(2_000_000);

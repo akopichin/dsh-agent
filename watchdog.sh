@@ -25,32 +25,46 @@ send_waiting() {
 
 tell() {
   echo "$(date '+%F %T') $1" >> "$state/log"
-  echo "$1" >> "$state/message"
+  # Telegram не принимает длинные сообщения, поэтому ждут только последние.
+  { tail -n 9 "$state/message" 2>/dev/null; echo "$1"; } > "$state/message.new"
+  mv "$state/message.new" "$state/message"
   send_waiting
 }
 
 recent_starts() { saved starts | awk -v from=$((now - 3600)) '$1 > from'; }
 
 # Не больше трёх раз в час. Дальше сторож молчит, пока DSH не проработает час без его помощи.
-start_dsh() {
+stop_if_too_often() {
   [ -f "$state/gave-up" ] && exit 0
-  recent=$(recent_starts)
-  if [ "$(printf '%s\n' "$recent" | grep -c .)" -ge 3 ]; then
-    touch "$state/gave-up"
-    tell "🆘 DSH падает снова и снова, больше его не поднимаю. $1"
-    exit 0
-  fi
-  printf '%s\n%s\n' "$recent" "$now" | grep . > "$state/starts"
+  [ "$(recent_starts | grep -c .)" -lt 3 ] && return
+  touch "$state/gave-up"
+  tell "🆘 DSH падает снова и снова, больше его не поднимаю. $1"
+  exit 0
+}
+
+start_dsh() {
+  stop_if_too_often "$1"
+  { recent_starts; echo "$now"; } > "$state/starts.new"
+  mv "$state/starts.new" "$state/starts"
   echo 0 > "$state/unchanged"
   if open -g "$app"; then tell "🔁 $1 Поднял его снова."; else tell "🆘 $1 Запустить его не получилось."; fi
   exit 0
 }
 
+# Закрывает DSH, только если его можно открыть снова.
 restart_dsh() {
+  stop_if_too_often "$1"
   echo "$mark" > "$state/restarted"
   pgrep -f "^$app_pattern/Contents/" | xargs kill -9
   sleep 2
   start_dsh "$1"
+}
+
+# Помощника в DSH нет, сказать о закрытии некому. Когда помощник запустится, он удалит closed сам.
+leave_alone() {
+  touch "$root/closed"
+  tell "$1"
+  exit 0
 }
 
 rebooted() {
@@ -76,18 +90,17 @@ fi
 if [ "$mark" = "$(saved mark)" ]; then unchanged=$(($(saved unchanged) + 1)); else unchanged=0; fi
 echo "$mark" > "$state/mark"
 echo "$unchanged" > "$state/unchanged"
-[ "$unchanged" -eq 0 ] && [ -z "$(recent_starts)" ] && rm -f "$state/gave-up"
 
 # Плагины живут в отдельном процессе DSH. Окно остаётся открытым, даже когда этот процесс упал.
 plugins=$(pgrep -f "^$app_pattern/Contents/.*dsh-desktop-host/lib/index\.js")
 
 if [ "$mark" = "$(saved restarted)" ]; then
-  [ "$unchanged" -eq 10 ] && tell "🆘 DSH перезапущен, но помощник в нём не ожил. Больше его не трогаю, посмотри сам."
+  [ "$unchanged" -ge 10 ] && leave_alone "🆘 DSH перезапущен, но помощник в нём не ожил. Больше его не трогаю, посмотри сам."
 elif echo "$plugins" | grep -qx "$pid"; then
   [ "$unchanged" -ge "$hang_checks" ] && restart_dsh "DSH завис."
+  [ "$unchanged" -eq 0 ] && [ -z "$(recent_starts)" ] && rm -f "$state/gave-up"
 elif [ "$unchanged" -ge 3 ]; then
   [ -z "$plugins" ] && restart_dsh "DSH упал, осталось только окно."
-  echo "$mark" > "$state/restarted"
-  tell "⚠️ DSH работает, но помощник в нём выключен. Сам я его не трогаю."
+  leave_alone "⚠️ DSH работает, но помощник в нём выключен. Сам я его не трогаю."
 fi
 exit 0

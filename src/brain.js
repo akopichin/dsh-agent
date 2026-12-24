@@ -18,6 +18,7 @@ export class Brain {
   #save;
   #log;
   #retryDelayMs;
+  #queue = Promise.resolve();
   /** id сессии → сколько раз подряд не получился ответ. */
   #failures = new Map();
   /** id сессии без ответа → таймер повтора, или null, если повторов больше не будет. */
@@ -56,7 +57,7 @@ export class Brain {
 
   async use(name) {
     const model = await this.#find(name);
-    return `Думаю теперь на ${nameOf(model)}.${await this.#switch(model)}`;
+    return `Думаю теперь на ${nameOf(model)}.${await this.#inTurn(() => this.#switch(model))}`;
   }
 
   async setBackup(name) {
@@ -79,37 +80,53 @@ export class Brain {
     this.#failures.set(sessionId, count);
     this.#stopWaiting(sessionId);
     this.#waiting.set(sessionId, count < FAILURES ? setTimeout(() => this.#retryNow(sessionId), this.#retryDelayMs) : null);
-    if (count !== FAILURES) return;
+    if (count === FAILURES) await this.#inTurn(() => this.#useBackup(sessionId, reason));
+  }
+
+  async #useBackup(sessionId, reason) {
+    // Пока ждали очереди, модель уже сменили.
+    if (!this.#failures.has(sessionId)) return;
+    const { backup } = this.#state;
+    const now = nameOf(await this.#current(sessionId));
+    if (!backup || nameOf(backup) === now) {
+      this.#tell(`⚠️ Модель ${now} не отвечает ${FAILURES} раза подряд: ${reason}\n\nСменить её: /brain`);
+      return;
+    }
     try {
-      const { backup } = this.#state;
-      const now = nameOf(await this.#current(sessionId));
-      if (!backup || nameOf(backup) === now) {
-        this.#tell(`⚠️ Модель ${now} не отвечает ${FAILURES} раза подряд: ${reason}\n\nСменить её: /brain`);
-        return;
-      }
       const problems = await this.#switch(backup);
       this.#tell(`🔁 Модель ${now} не отвечает (${reason}). Перехожу на запасную: ${nameOf(backup)}. Вернуть: /brain ${now}${problems}`);
     } catch (error) {
-      this.#tell(`⚠️ Модель не отвечает (${reason}), и сменить её не получилось: ${error.message}\n\nСменить её: /brain`);
+      this.#tell(`⚠️ Модель ${now} не отвечает (${reason}), а перейти на запасную не получилось: ${error.message}\n\nВыбрать другую: /brain`);
     }
+  }
+
+  /** Смены модели идут по одной: отказать могут сразу несколько сессий. */
+  #inTurn(work) {
+    const result = this.#queue.then(work);
+    this.#queue = result.catch(() => {});
+    return result;
   }
 
   /** Меняет модель, где получится, и просит ответить тех, кто стоит. Возвращает текст о неудачах. */
   async #switch(model) {
-    this.#failures.clear();
     const problems = [];
+    const changed = [];
     const efforts = { ...this.#state.efforts };
     for (const sessionId of this.#sessions()) {
       try {
         const old = await this.#current(sessionId);
-        if (old.reasoningEffort) efforts[nameOf(old)] = old.reasoningEffort;
         await this.#select(sessionId, model);
+        if (old.reasoningEffort) efforts[nameOf(old)] = old.reasoningEffort;
+        this.#failures.delete(sessionId);
+        changed.push(sessionId);
       } catch (error) {
         problems.push(error.message);
       }
     }
+    if (changed.length === 0) throw new Error(problems[0] ?? 'разговоров ещё нет');
     this.#remember({ efforts });
-    for (const sessionId of [...this.#waiting.keys()]) this.#retryNow(sessionId);
+    // Остальные снова спросили бы модель, которая не отвечает.
+    for (const sessionId of changed) if (this.#waiting.has(sessionId)) this.#retryNow(sessionId);
     return problems.length === 0 ? '' : `\n\n⚠️ Не переключились разговоры: ${problems.length}. ${problems[0]}`;
   }
 
