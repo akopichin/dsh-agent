@@ -3,8 +3,12 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { ChatBridge, EMPTY_CHAT } from './src/chat-bridge.js';
+import { ClodikChannel } from './src/clodik-channel.js';
 import { readJson, writeJson } from './src/json-file.js';
+import { Store } from './src/store.js';
+import { Tasks } from './src/tasks.js';
 import { Telegram } from './src/telegram.js';
+import { describe } from './src/tools.js';
 
 export const name = 'dsh-agent';
 export const inject = ['sessionController'];
@@ -19,23 +23,45 @@ export function apply(ctx, config = {}) {
     tokenFile = path.join(secrets, 'dsh-agent-bot'),
     chatIdFile = path.join(secrets, 'dsh-agent-chatid'),
     apiBase,
+    clodik,
   } = config;
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
   const stateFile = path.join(root, 'chat.json');
   const log = (text) => fs.appendFileSync(path.join(root, 'plugin.log'), `${new Date().toISOString()} ${text}\n`);
 
+  const store = new Store(path.join(root, 'state.db'));
+  const tasks = new Tasks({
+    store,
+    sessions: ctx.sessionController,
+    mainSession: () => bridge.sessionId,
+    root,
+    openChannel: ({ id, cwd: folder }) => new ClodikChannel({ id, cwd: folder, root: path.join(root, 'workers'), command: clodik }),
+    log,
+  });
+  const commands = {
+    '/tasks': () => describe(tasks.list()),
+    '/stop': () => { tasks.paused = true; return 'Новых поручений не будет, начатое clodik доделает. Продолжить: /start_work'; },
+    '/start_work': () => { tasks.paused = false; return 'Поручения снова разрешены.'; },
+  };
   const bridge = new ChatBridge({
     sessions: ctx.sessionController,
     telegram: new Telegram({ token: readSecret(tokenFile), chatId: readSecret(chatIdFile), apiBase }),
     state: readJson(stateFile, EMPTY_CHAT),
     save: (state) => writeJson(stateFile, state),
     cwd,
+    commands,
     log,
   });
   const stop = new AbortController();
-  ctx.effect(() => () => stop.abort());
+  ctx.effect(() => async () => {
+    stop.abort();
+    await tasks.close();
+    store.close();
+  });
+  ctx.provide('dshAgentTasks', tasks);
   // Впереди Desktop: он забирает запрос себе и дальше не передаёт.
   ctx.on('approval/request', (request, next) => bridge.approve(request, next), { prepend: true });
   ctx.on('user-questions/request', (request, next) => bridge.answer(request, next), { prepend: true });
+  tasks.start();
   bridge.run(stop.signal).catch((error) => log(`чат остановился: ${error.message}`));
 }

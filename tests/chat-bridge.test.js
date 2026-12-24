@@ -94,11 +94,11 @@ class FakeTelegram extends EventEmitter {
   async typing() { this.typings += 1; }
 }
 
-function setup(t, sessions = new FakeSessions(), saved = { ...EMPTY_CHAT }) {
+function setup(t, sessions = new FakeSessions(), saved = { ...EMPTY_CHAT }, commands = {}) {
   const telegram = new FakeTelegram();
   const stop = new AbortController();
   const env = { sessions, telegram, saved, stop: () => stop.abort() };
-  const bridge = new ChatBridge({ sessions, telegram, state: saved, save: (state) => { env.saved = state; }, cwd: '/w', retryDelayMs: 1 });
+  const bridge = new ChatBridge({ sessions, telegram, state: saved, save: (state) => { env.saved = state; }, cwd: '/w', commands, retryDelayMs: 1 });
   env.bridge = bridge;
   env.done = bridge.run(stop.signal);
   t.after(async () => { stop.abort(); await env.done; });
@@ -173,7 +173,7 @@ test('команды работают без модели', async (t) => {
 test('пропущенное длиннее одной страницы досылается целиком', async (t) => {
   const sessions = new FakeSessions();
   for (let i = 0; i < 450; i += 1) sessions.append('assistant/message', { message: { content: [{ type: 'text', text: `${i}` }] } });
-  const { telegram } = setup(t, sessions, { ...EMPTY_CHAT, sessionId: 's1', lastSeq: 9 });
+  const { telegram } = setup(t, sessions, { ...EMPTY_CHAT, sessionId: 's1', preset: 'dsh-agent-main', lastSeq: 9 });
   await wait(() => telegram.sent.length >= 440);
   assert.deepEqual(telegram.sent, Array.from({ length: 440 }, (_, i) => `${i + 10}`));
 });
@@ -334,4 +334,15 @@ test('вопросы чужих сессий остаются в Desktop', async
   const { bridge, telegram } = await busy(t);
   assert.equal(await bridge.approve({ agent: { session: { id: 'другая' } } }, async () => 'rejected'), 'rejected');
   assert.equal(telegram.sent.length, 0);
+});
+
+test('события задач приходят без пометки, команды плагина без модели, старый разговор заменяется', async (t) => {
+  const sessions = new FakeSessions();
+  const env = setup(t, sessions, { ...EMPTY_CHAT, sessionId: 'старая', lastSeq: 50 }, { '/tasks': () => 'задач нет' });
+  await wait(() => sessions.follows === 1);
+  assert.equal(env.saved.sessionId, 's1');
+  await sessions.prompt({ requestId: 'event-1', content: [{ type: 'text', text: '❓ вопрос' }] });
+  env.telegram.write(1, '/tasks');
+  await wait(() => env.telegram.sent.length === 2);
+  assert.deepEqual(env.telegram.sent.toSorted(), ['задач нет', '❓ вопрос'].toSorted());
 });

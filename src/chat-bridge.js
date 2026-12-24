@@ -1,8 +1,10 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { OwnerQuestions } from './owner-questions.js';
+import { EVENT_REQUEST } from './tasks.js';
 
 const TELEGRAM_REQUEST = /^tg-\d+-(\d+)$/;
+const MAIN_PRESET = 'dsh-agent-main';
 // Telegram гасит «печатает…» через 5 секунд.
 const TYPING_EVERY_MS = 4000;
 const PAGE_MESSAGES = 200;
@@ -16,7 +18,7 @@ const TURN_NOTICES = {
   'max-tokens': () => '⚠️ Ответ обрезан: модель дошла до предела длины.',
 };
 
-export const EMPTY_CHAT = { sessionId: null, nextUpdate: 0, lastSeq: -1 };
+export const EMPTY_CHAT = { sessionId: null, preset: null, nextUpdate: 0, lastSeq: -1 };
 
 /** Одна сессия DSH, в которую владелец пишет и из Desktop, и из Telegram. */
 export class ChatBridge {
@@ -25,6 +27,7 @@ export class ChatBridge {
   #state;
   #save;
   #cwd;
+  #commands;
   #log;
   #retryDelayMs;
   #questions;
@@ -32,14 +35,18 @@ export class ChatBridge {
   #typing = null;
   #lastProblem = null;
 
-  /** state: содержимое EMPTY_CHAT, save(state) записывает его на диск. */
-  constructor({ sessions, telegram, state, save, cwd, log = () => {}, retryDelayMs = 2000 }) {
+  /**
+   * state: содержимое EMPTY_CHAT, save(state) записывает его на диск.
+   * commands: { '/имя': () => текст ответа }, работают без модели.
+   */
+  constructor({ sessions, telegram, state, save, cwd, commands = {}, log = () => {}, retryDelayMs = 2000 }) {
     this.#sessions = sessions;
     this.#telegram = telegram;
     this.#questions = new OwnerQuestions(telegram);
     this.#state = state;
     this.#save = save;
     this.#cwd = cwd;
+    this.#commands = commands;
     this.#log = log;
     this.#retryDelayMs = retryDelayMs;
   }
@@ -69,6 +76,10 @@ export class ChatBridge {
     }
   }
 
+  get sessionId() {
+    return this.#state.sessionId;
+  }
+
   /** Агент просит разрешения. Чужие сессии остаются в Desktop. */
   approve(request, next) {
     return this.#owns(request) ? this.#pauseTyping(this.#questions.approve(request, next)) : next();
@@ -92,10 +103,11 @@ export class ChatBridge {
     }
   }
 
+  /** Набор инструментов сессии с историей не меняется, поэтому для нового набора нужен новый разговор. */
   async #createSession() {
-    if (this.#state.sessionId !== null) return;
-    const { sessionId } = await this.#sessions.create({ cwd: this.#cwd });
-    this.#update({ sessionId });
+    if (this.#state.preset === MAIN_PRESET) return;
+    const { sessionId } = await this.#sessions.create({ cwd: this.#cwd, agentPreset: MAIN_PRESET });
+    this.#update({ sessionId, preset: MAIN_PRESET, lastSeq: -1 });
     await this.#sessions.rename({ sessionId, title: 'Помощник' }).catch((error) => this.#problem(`имя разговора: ${error.message}`));
   }
 
@@ -112,6 +124,7 @@ export class ChatBridge {
     if (text === undefined) return this.#telegram.send('Пока понимаю только текст.', signal);
     if (text === '/start') return this.#telegram.send('На связи. Пиши сюда или в DSH Desktop, это один разговор.', signal);
     if (text === '/status') return this.#telegram.send(this.#status(), signal);
+    if (Object.hasOwn(this.#commands, text)) return this.#telegram.send(this.#commands[text](), signal);
     if (text === '/heal' && !this.#busy) return this.#telegram.send('Сейчас нечего прерывать.', signal);
     // О прерванном ответе сообщит само событие turn/end.
     if (text === '/heal') return this.#sessions.cancel({ sessionId: this.#state.sessionId });
@@ -190,6 +203,7 @@ export class ChatBridge {
     if (source?.kind !== 'user') return;
     const fromTelegram = TELEGRAM_REQUEST.exec(source.rpcId ?? '');
     if (fromTelegram) await this.#telegram.react(Number(fromTelegram[1]));
+    else if (source.rpcId?.startsWith(EVENT_REQUEST)) await this.#sendText(textOf(content), signal);
     else await this.#sendText(`🖥 ${textOf(content) || '(вложение)'}`, signal);
   }
 

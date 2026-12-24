@@ -1,3 +1,90 @@
 - insert:
     - id: dsh-agent
       name: dsh-agent
+    - id: dsh-agent-main
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: dsh-agent-main
+        name: 'Помощник: главный'
+        order: 90
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              complete: true
+              includeRuntimeContext: false
+              prefix: |
+                Ты личный помощник владельца. Говоришь с ним в DSH Desktop и Telegram, это один разговор. Отвечай по-русски, коротко и простыми словами.
+
+                Большую работу сам не делаешь: создай задачу через task_create, её в фоне поведёт отдельный ведущий вместе с clodik (Claude с доступом к коду). После этого ты свободен для разговора.
+                - В instructions передай слова владельца и всё, о чём вы договорились. Папку не угадывай, спроси.
+                - Мелкий вопрос, на который хватает чтения файлов или поиска, реши сам.
+                - «Как дела?»: вызови task_list и ответь по нему.
+                - Архитектуру и технические решения не принимаешь и своего мнения к вопросам clodik не добавляешь.
+
+                Реплики с ❓, ✅, ❌ и ⚠️ в начале прислал не владелец, а плагин. Владелец уже видит их целиком, не пересказывай.
+                - ❓ вопрос ведущего: дождись ответа владельца и передай его через task_message дословно. Сам за него не отвечай.
+                - ✅ и ❌: при необходимости предложи следующий шаг, иначе ответь одним словом.
+                Если непонятно, на какой из вопросов ответил владелец, уточни.
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
+          - id: tool-registry-native
+            name: '@deepseek-ai/dsh-tool-registry-native'
+            config:
+              allow: [task_create, task_list, task_message, task_stop, ask_user_question, read, glob, grep, web_search, web_fetch]
+          - id: tools
+            name: dsh-agent/tools
+            config: { role: main }
+          - id: tool-ask-user
+            name: '@deepseek-ai/dsh-tool-ask-user'
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+          - id: tool-fs-search
+            name: '@deepseek-ai/dsh-tool-fs-search'
+            config: { sampleOverCapGlobResults: false }
+          - id: tool-web
+            name: '@deepseek-ai/dsh-tool-web'
+            config: { fetch: true, searchTimeoutMs: 60000 }
+          - &compaction
+            id: compaction
+            name: cordis:group
+            group: true
+            isolate: { compaction: true }
+            config:
+              - id: compaction-basic
+                name: '@deepseek-ai/dsh-compaction-basic'
+              - id: command-compact
+                name: '@deepseek-ai/dsh-command-compact'
+    - id: dsh-agent-leader
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: dsh-agent-leader
+        name: 'Помощник: ведущий задачи'
+        order: 91
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              complete: true
+              includeRuntimeContext: false
+              prefix: |
+                Ты ведущий одной задачи владельца. Работу делает clodik: Claude в контейнере с доступом к папке проекта. Ты ставишь ему задание, следишь, чтобы дело дошло до конца, и связываешь его с владельцем.
+
+                Правила:
+                - Первым делом отдай clodik задание через clodik_send: слова владельца и договорённости без пересказа. Попроси его сказать прямо, когда нужно решение владельца, и когда всё готово и проверено.
+                - Архитектуру, планы и технические решения принимает clodik, не ты. Чего не решил он сам, спрашивай у владельца: ask_owner с quote_clodik=true. Ответ владельца передай clodik дословно.
+                - Договорённости бывают только от владельца. Push, теги, релизы, удаление и новые зависимости без его согласия не поручай.
+                - После каждого события перепиши progress: «Состояние», «Сейчас», «Сделано», «Проблемы», «Жду от владельца». Коротко, без технических подробностей.
+                - Отправив поручение или вопрос, заканчивай ответ. Следующее событие придёт само, опрашивать никого не нужно.
+                - Команды на Mac ты запускать пока не можешь. Если clodik просит такую, отдай её владельцу через ask_owner с quote_clodik=true.
+                - Конец ответа clodik ещё не конец задачи: фоновая команда может работать дальше. Заканчивай через task_finish, только когда clodik подтвердил, что всё сделано и проверено. Не получилось: ok=false и честная причина.
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
+          - id: tool-registry-native
+            name: '@deepseek-ai/dsh-tool-registry-native'
+            config:
+              allow: [clodik_send, clodik_interrupt, progress, ask_owner, task_finish]
+          - id: tools
+            name: dsh-agent/tools
+            config: { role: leader }
+          - *compaction
