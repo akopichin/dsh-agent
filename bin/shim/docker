@@ -1,0 +1,22 @@
+#!/bin/sh
+# Обёртка над docker, видимая только clodik, которого запускает помощник (см. src/clodik-channel.js).
+# Имя не даёт одной сессии работать в двух контейнерах, а настройки git закрывают push изнутри.
+set -eu
+
+shim_dir=$(cd "$(dirname "$0")" && pwd)
+PATH=$(printf %s "$PATH" | tr ':' '\n' | grep -vxF "$shim_dir" | paste -sd: -)
+export PATH
+
+if [ "${1-}" != run ] || [ -z "${DSH_AGENT_CONTAINER-}" ]; then
+    exec docker "$@"
+fi
+shift
+
+docker rm -f "$DSH_AGENT_CONTAINER" >/dev/null 2>&1 || true
+
+index=0
+for prefix in git@ ssh:// https:// http:// git:// file:// /; do
+    set -- --env "GIT_CONFIG_KEY_$index=url.push-blocked://.pushInsteadOf" --env "GIT_CONFIG_VALUE_$index=$prefix" "$@"
+    index=$((index + 1))
+done
+exec docker run --name "$DSH_AGENT_CONTAINER" --env "GIT_CONFIG_COUNT=$index" "$@"
