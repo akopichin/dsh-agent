@@ -5,6 +5,8 @@ import path from 'node:path';
 import { ChatBridge, EMPTY_CHAT } from './src/chat-bridge.js';
 import { ClodikChannel } from './src/clodik-channel.js';
 import { fixImageLimit } from './src/image-limit.js';
+import { desktopApi } from './src/desktop-api.js';
+import { Host } from './src/host.js';
 import { readJson, writeJson } from './src/json-file.js';
 import { transcribe } from './src/speech.js';
 import { Store } from './src/store.js';
@@ -13,7 +15,7 @@ import { Telegram } from './src/telegram.js';
 import { describe } from './src/tools.js';
 
 export const name = 'dsh-agent';
-export const inject = ['sessionController', 'workspaceRegistry', 'attachments'];
+export const inject = ['sessionController', 'workspaceRegistry', 'attachments', 'webServer'];
 
 const HELLO = '👋 Помощник подключён. Поздоровайся с владельцем одной строкой.';
 
@@ -56,17 +58,27 @@ function start(ctx, root, config, log) {
     }, stop.signal);
   };
   const store = new Store(path.join(root, 'state.db'));
+  const host = new Host({
+    store,
+    telegram,
+    base: cwd,
+    notifyLeader: (task, text) => tasks.notifyLeader(task, text),
+    taskFolder: ({ id }) => path.join(root, 'tasks', id),
+    log,
+  });
   const tasks = new Tasks({
     store,
     sessions: ctx.sessionController,
     mainSession: () => bridge.sessionId,
     root,
     show,
+    host,
     openChannel: ({ id, cwd: folder }) => new ClodikChannel({ id, cwd: folder, root: path.join(root, 'workers'), command: clodik }),
     log,
   });
   const commands = {
     '/tasks': () => describe(tasks.list()),
+    '/agreements': () => host.agreements(),
     '/stop': () => { tasks.paused = true; return 'Новых поручений не будет, начатое clodik доделает. Продолжить: /start_work'; },
     '/start_work': () => { tasks.paused = false; return 'Поручения снова разрешены.'; },
   };
@@ -79,19 +91,23 @@ function start(ctx, root, config, log) {
     commands,
     tasks,
     show: showMain,
+    decide: (id, key) => host.decide(id, key),
     transcribe: (audio, signal) => transcribe(audio, { model: path.join(root, 'whisper.bin'), signal }),
     log,
   });
   ctx.effect(() => async () => {
     stop.abort();
-    await tasks.close();
+    await Promise.all([tasks.close(), host.close()]);
     store.close();
   });
   ctx.effect(() => fixImageLimit(ctx.attachments));
+  ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/dsh-agent/api', handler: desktopApi(host) }));
   ctx.provide('dshAgentTasks', tasks);
+  ctx.provide('dshAgentHost', host);
   // Впереди Desktop: он забирает запрос себе и дальше не передаёт.
   ctx.on('approval/request', (request, next) => bridge.approve(request, next), { prepend: true });
   ctx.on('user-questions/request', (request, next) => bridge.answer(request, next), { prepend: true });
+  host.start();
   tasks.start();
   bridge.run(stop.signal).catch((error) => log(`чат остановился: ${error.message}`));
 }

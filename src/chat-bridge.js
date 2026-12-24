@@ -4,6 +4,7 @@ import { OwnerQuestions } from './owner-questions.js';
 import { eventIdOf } from './tasks.js';
 
 const TELEGRAM_REQUEST = /^tg-\d+-(\d+)$/;
+const HOST_BUTTON = /^host:([\da-f]+):(\w+)$/;
 const MAIN_PRESET = 'dsh-agent-main';
 // Telegram гасит «печатает…» через 5 секунд.
 const TYPING_EVERY_MS = 4000;
@@ -32,6 +33,7 @@ export class ChatBridge {
   #tasks;
   #show;
   #transcribe;
+  #decide;
   #log;
   #retryDelayMs;
   #questions;
@@ -43,10 +45,11 @@ export class ChatBridge {
    * state: содержимое EMPTY_CHAT, save(state) записывает его на диск.
    * show(sessionId, папка) добавляет разговор в список Desktop, повтор безвреден.
    * transcribe(звук, signal) возвращает текст голосового.
+   * decide(id, ответ) принимает решение по команде на Mac, false: вопрос уже закрыт.
    * tasks: получает seenByMain(id реплики) и mainReady().
    * commands: { '/имя': () => текст ответа }, работают без модели.
    */
-  constructor({ sessions, telegram, state, save, cwd, commands = {}, tasks, show = async () => {}, transcribe, log = () => {}, retryDelayMs = 2000 }) {
+  constructor({ sessions, telegram, state, save, cwd, commands = {}, tasks, show = async () => {}, transcribe, decide = () => false, log = () => {}, retryDelayMs = 2000 }) {
     this.#sessions = sessions;
     this.#telegram = telegram;
     this.#questions = new OwnerQuestions(telegram);
@@ -57,6 +60,7 @@ export class ChatBridge {
     this.#tasks = tasks;
     this.#show = show;
     this.#transcribe = transcribe;
+    this.#decide = decide;
     this.#log = log;
     this.#retryDelayMs = retryDelayMs;
   }
@@ -185,6 +189,11 @@ export class ChatBridge {
 
   async #press(updateId, { id, data, message }, signal) {
     this.#telegram.acceptButton(id);
+    const [, commandId, key] = HOST_BUTTON.exec(data) ?? [];
+    if (commandId) {
+      if (!this.#decide(commandId, key)) await this.#telegram.send('Этот запрос уже закрыт.', signal);
+      return undefined;
+    }
     const { kind, closed } = this.#questions.takeButton(data);
     if (!closed) return undefined;
     this.#telegram.removeButtons(message.message_id);

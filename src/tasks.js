@@ -17,6 +17,9 @@ const LEADER_FAILURES = {
   'max-tokens': () => 'ответ обрезан, модель дошла до предела длины',
 };
 
+// Без команд на Mac.
+const NO_HOST = { busy: () => false, taskEnded() {}, async remember() {}, otherChanges: async () => '' };
+
 /** Задачи: у каждой свой ведущий (сессия DSH) и свой clodik (канал ACP). */
 export class Tasks {
   #store;
@@ -25,6 +28,7 @@ export class Tasks {
   #root;
   #openChannel;
   #show;
+  #host;
   #log;
   #retryDelayMs;
   #stop = new AbortController();
@@ -36,13 +40,14 @@ export class Tasks {
   #leftInMain;
 
   /** mainSession() возвращает id сессии главного, openChannel({ id, cwd }) создаёт канал до clodik, show(sessionId, папка) добавляет разговор в список Desktop. */
-  constructor({ store, sessions, mainSession, root, openChannel, show = async () => {}, log = () => {}, retryDelayMs = 5000 }) {
+  constructor({ store, sessions, mainSession, root, openChannel, show = async () => {}, host = NO_HOST, log = () => {}, retryDelayMs = 5000 }) {
     this.#store = store;
     this.#sessions = sessions;
     this.#mainSession = mainSession;
     this.#root = root;
     this.#openChannel = openChannel;
     this.#show = show;
+    this.#host = host;
     this.#log = log;
     this.#retryDelayMs = retryDelayMs;
     this.#leftInMain = store.sentToMain();
@@ -87,6 +92,7 @@ export class Tasks {
     fs.mkdirSync(this.#dir(task), { recursive: true });
     fs.writeFileSync(path.join(this.#dir(task), 'task.md'), `# ${title}\n\n${instructions}\n`);
     this.progress(task, 'Состояние: только создана');
+    this.#host.remember(task).catch((error) => this.#log(`ветки задачи ${task.id} не запомнены: ${error.message}`));
     this.#deliver();
     return task;
   }
@@ -113,9 +119,23 @@ export class Tasks {
     this.#end(task, 'stopped');
   }
 
-  finish(task, { ok, result }) {
-    this.#notify(task, 'main', `${ok ? '✅ Задача закончена' : '❌ Задача не удалась'}: «${task.title}» (${task.id})\n\n${result}`);
+  async finish(task, { ok, result }) {
+    const changes = await this.#host.otherChanges(task);
+    // Пока шла сверка, задачу могли остановить.
+    this.#active(this.#store.task(task.id));
+    const report = [`${ok ? '✅ Задача закончена' : '❌ Задача не удалась'}: «${task.title}» (${task.id})`, result, changes].filter(Boolean).join('\n\n');
+    this.#notify(task, 'main', report);
     this.#end(task, ok ? 'done' : 'failed');
+  }
+
+  /** Итог команды на Mac. */
+  notifyLeader(task, text) {
+    this.#notify(task, 'leader', text);
+  }
+
+  /** Активная задача по id. */
+  byId(id) {
+    return this.#active(this.#store.task(id));
   }
 
   progress(task, text) {
@@ -203,6 +223,7 @@ export class Tasks {
 
   #end(task, status) {
     this.#store.setStatus(task.id, status);
+    this.#host.taskEnded(task.id);
     const worker = this.#workers.get(task.id);
     this.#workers.delete(task.id);
     worker?.watch.abort();
@@ -306,11 +327,11 @@ export class Tasks {
       return;
     }
     const { status, waits_owner: waitsOwner } = this.#store.task(task.id);
-    const waiting = worker.channel.busy || waitsOwner || this.paused || this.#store.leaderHasUnseen(task.id);
+    const waiting = worker.channel.busy || this.#host.busy(task.id) || waitsOwner || this.paused || this.#store.leaderHasUnseen(task.id);
     if (reason.kind !== 'completed' || status !== 'active') return;
     worker.silent = waiting ? 0 : worker.silent + 1;
     if (worker.silent === 1) {
-      this.#notify(task, 'leader', 'Ты закончил ответ, но clodik сейчас не работает и вопроса владельцу нет. Сделай следующий шаг: clodik_send, ask_owner или task_finish. Если ждёшь фоновую команду clodik, запиши это в progress.');
+      this.#notify(task, 'leader', 'Ты закончил ответ, но clodik сейчас не работает и вопроса владельцу нет. Сделай следующий шаг: clodik_send, host_run, ask_owner или task_finish. Если ждёшь фоновую команду clodik, запиши это в progress.');
     } else if (worker.silent === 2) {
       this.#notify(task, 'main', `⚠️ Задача «${task.title}» (${task.id}) может стоять: ведущий ничего не поручил и не спросил.\n\n${this.#read(task, 'progress.md')}`);
     }

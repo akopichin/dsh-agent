@@ -72,9 +72,10 @@ class FakeChannel extends EventEmitter {
 function setup(t, root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tasks-')), sessions = new FakeSessions()) {
   const channels = [];
   const shown = [];
+  const host = { ended: [], waiting: false, busy() { return this.waiting; }, taskEnded(id) { this.ended.push(id); }, async remember() {}, async otherChanges() { return this.changes ?? ''; } };
   const store = new Store(path.join(root, 'state.db'));
   const tasks = new Tasks({
-    store, sessions, root, mainSession: () => 'главный', show: async (...args) => { shown.push(args); }, retryDelayMs: 2,
+    store, sessions, root, mainSession: () => 'главный', show: async (...args) => { shown.push(args); }, host, retryDelayMs: 2,
     openChannel: ({ id }) => { const channel = new FakeChannel(); channel.id = id; channels.push(channel); return channel; },
   });
   const tools = (role) => Object.fromEntries(toolsFor(role, tasks).map((tool) => [tool.name, tool]));
@@ -83,7 +84,7 @@ function setup(t, root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tasks-')), s
   const close = async () => { if (open) { open = false; await tasks.close(); store.close(); } };
   t.after(async () => { await close(); fs.rmSync(root, { recursive: true, force: true }); });
   return {
-    root, sessions, store, tasks, channels, shown, close,
+    root, sessions, store, tasks, channels, shown, host, close,
     main: (name, args = {}) => main[name].execute(args, {}),
     leader: (name, args = {}, session = 'ведущий1') => leader[name].execute(args, { agent: { session: { id: session } } }),
     async begin() {
@@ -309,4 +310,25 @@ test('у обеих ролей только перечисленные инст�
   const allowed = [...patch.matchAll(/allow: \[(.*)\]/g)].map(([, names]) => names.split(', '));
   const own = (role) => toolsFor(role, {}).map(({ name }) => name);
   assert.deepEqual(allowed, [[...own('main'), 'ask_user_question', 'web_search', 'web_fetch'], own('leader')]);
+});
+
+test('команда на Mac: ведущий ждёт её, итог сверяется, договорённость предлагает главный', async (t) => {
+  const env = setup(t);
+  const task = await env.begin();
+  env.host.waiting = true;
+  env.sessions.end('ведущий1', { kind: 'completed' });
+  await new Promise((resolve) => { setTimeout(resolve, 20); });
+  assert.equal(env.sessions.to('ведущий1').length, 1);
+  env.host.changes = 'Кроме моих push за это время изменилось: origin refs/tags/v1.';
+  await env.leader('task_finish', { ok: true, result: 'готово' });
+  await wait(() => env.sessions.to('главный').length === 1);
+  assert.match(env.sessions.to('главный')[0], /✅[^]*готово\n\nКроме моих push/);
+  assert.deepEqual(env.host.ended, [task.id]);
+
+  const calls = [];
+  const host = { run: (...args) => calls.push(args), propose: (...args) => calls.push(args) };
+  const find = (role, name) => toolsFor(role, { byId: (id) => ({ id }) }, host).find((tool) => tool.name === name);
+  await find('main', 'agree').execute({ task: '', repo: '/r', actions: 'push_branch, tag' }, {});
+  await find('main', 'agree').execute({ task: 'a', repo: '/r', actions: 'merge' }, {});
+  assert.deepEqual(calls, [[null, '/r', ['push_branch', 'tag']], [{ id: 'a' }, '/r', ['merge']]]);
 });

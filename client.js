@@ -1,9 +1,10 @@
-// Кнопка «Помощник» в боковой панели DSH: открывает разговор главного.
+// Боковая панель DSH: кнопка «Помощник» открывает его разговор, под ней видно, что ждёт разрешения.
 window.__ModuleLoader__.load({
   id: 'dsh-agent',
   factory(require) {
-    const { createElement: h } = require('react');
+    const { createElement: h, useCallback, useEffect, useRef, useState } = require('react');
 
+    const REFRESH_MS = 3000;
     const buttonStyle = {
       flex: 'none', height: 38, padding: '8px 12px', overflow: 'hidden', whiteSpace: 'nowrap', cursor: 'pointer',
       font: 'inherit', fontSize: 14, fontWeight: 500, color: 'var(--dsw-alias-label-primary)',
@@ -11,6 +12,51 @@ window.__ModuleLoader__.load({
       border: '0.5px solid var(--dsw-alias-border-l3)', borderRadius: 'var(--dsw-radius-md)',
     };
     const columnStyle = { flex: '1 1 auto', minWidth: 0, display: 'flex', flexDirection: 'column', gap: 6 };
+    const dialogStyle = {
+      width: 'min(680px, 90vw)', maxHeight: '85vh', overflow: 'auto', padding: 20, boxSizing: 'border-box', font: '14px/1.5 system-ui',
+      color: 'CanvasText', background: 'Canvas', border: '1px solid #8886', borderRadius: 12,
+    };
+    const textStyle = { margin: '0 0 12px', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', font: '13px/1.5 ui-monospace, monospace' };
+    const rowStyle = { display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 20 };
+
+    async function ask(body) {
+      const response = await fetch('/dsh-agent/api', {
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-dsh-agent': '1' }, body: JSON.stringify(body),
+      });
+      if (!response.ok) throw new Error(`DSH ответил ${response.status}`);
+      return (await response.json()).pending;
+    }
+
+    function Permissions({ wide }) {
+      const [pending, setPending] = useState([]);
+      const [error, setError] = useState('');
+      const dialog = useRef(null);
+      const refresh = useCallback(async (body = {}) => {
+        try {
+          setPending(await ask(body));
+          setError('');
+        } catch (failure) {
+          setError(`Нет связи с помощником: ${failure.message}`);
+        }
+      }, []);
+      useEffect(() => {
+        refresh();
+        const timer = setInterval(refresh, REFRESH_MS);
+        return () => clearInterval(timer);
+      }, [refresh]);
+      if (pending.length === 0) return null;
+      const label = `Ждёт разрешения: ${pending.length}`;
+      return h('div', { style: { display: 'contents' } },
+        h('button', { type: 'button', style: { ...buttonStyle, borderColor: '#d9822b' }, title: label, 'aria-label': label, onClick: () => dialog.current.showModal() }, wide ? `🔐 ${label}` : '🔐'),
+        h('dialog', { ref: dialog, style: dialogStyle, 'aria-label': 'Разрешения помощника' },
+          error && h('p', { role: 'alert' }, error),
+          pending.map(({ id, text, options }) => h('section', { key: id },
+            h('pre', { style: textStyle }, text),
+            h('div', { style: rowStyle }, options.map((option) => h('button', {
+              key: option.key, type: 'button', style: buttonStyle, onClick: () => refresh({ decide: { id, key: option.key } }),
+            }, option.label))))),
+          h('button', { type: 'button', style: buttonStyle, onClick: () => dialog.current.close() }, 'Закрыть')));
+    }
 
     return {
       inject: ['slots', 'sessions', 'uiWorkspace'],
@@ -30,6 +76,7 @@ window.__ModuleLoader__.load({
           { name: 'sidebar.session.action', id: 'dsh-agent/open' },
           ({ wide, children }) => h('div', { style: columnStyle },
             h('button', { type: 'button', style: buttonStyle, title: 'Помощник', 'aria-label': 'Помощник', onClick: open }, wide ? '👋 Помощник' : '👋'),
+            h(Permissions, { wide }),
             children),
         ));
       },

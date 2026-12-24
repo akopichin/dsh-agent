@@ -105,7 +105,7 @@ function setup(t, sessions = new FakeSessions(), saved = { ...EMPTY_CHAT }, comm
   const telegram = new FakeTelegram();
   const stop = new AbortController();
   const env = { sessions, telegram, saved, stop: () => stop.abort() };
-  const bridge = new ChatBridge({ sessions, telegram, state: saved, save: (state) => { env.saved = state; }, cwd: '/w', commands, show: async (...args) => { env.shown = args; }, transcribe: async (audio) => { if (`${audio}` === 'шум') throw new Error('нет программы'); return `${audio}`.trim(); }, retryDelayMs: 1 });
+  const bridge = new ChatBridge({ sessions, telegram, state: saved, save: (state) => { env.saved = state; }, cwd: '/w', commands, show: async (...args) => { env.shown = args; }, transcribe: async (audio) => { if (`${audio}` === 'шум') throw new Error('нет программы'); return `${audio}`.trim(); }, decide: (...args) => { env.decided = args; return args[1] === 'once'; }, retryDelayMs: 1 });
   env.bridge = bridge;
   env.done = bridge.run(stop.signal);
   t.after(async () => { stop.abort(); await env.done; });
@@ -380,4 +380,15 @@ test('события задач приходят без пометки, кома
   env.telegram.write(1, '/tasks');
   await wait(() => env.telegram.sent.length === 2);
   assert.deepEqual(env.telegram.sent.toSorted(), ['задач нет', '❓ вопрос'].toSorted());
+});
+
+test('кнопка команды на Mac доходит до решения, закрытая сообщает об этом', async (t) => {
+  const env = setup(t);
+  const buttons = [{ label: 'Разрешить', data: 'host:ab12cd34:once' }, { label: 'Нет', data: 'host:ab12cd34:reject' }];
+  env.telegram.press(1, 'x', buttons, 0);
+  await wait(() => env.decided);
+  assert.deepEqual(env.decided, ['ab12cd34', 'once']);
+  env.telegram.press(2, 'x', buttons, 1);
+  await wait(() => env.telegram.sent.length === 1);
+  assert.deepEqual(env.telegram.sent, ['Этот запрос уже закрыт.']);
 });

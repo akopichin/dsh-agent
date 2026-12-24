@@ -217,3 +217,21 @@ test('похожее на ключи закрывается', () => {
   assert.equal(redact(text), '[секрет скрыт] https://user:[секрет скрыт]@host/x [секрет скрыт] Bearer [секрет скрыт] [секрет скрыт]');
   assert.equal(redact('abc1234 обычный текст'), 'abc1234 обычный текст');
 });
+
+test('сверка называет чужие изменения, но не свои push', async (t) => {
+  const env = setup(t);
+  fs.mkdirSync(path.join(env.root, 'tasks', env.task.id), { recursive: true });
+  assert.equal(await env.host.otherChanges(env.task), '');
+  await env.host.remember(env.task);
+  await env.run('git push origin feat:main');
+  await wait(() => env.asked.length === 1);
+  env.press(0, 'once');
+  await wait(() => env.replies.length === 1);
+  assert.equal(await env.host.otherChanges(env.task), '');
+  env.git('tag', 'v9');
+  env.git('push', '-q', 'origin', 'v9');
+  env.git('branch', '-f', 'main', 'feat');
+  assert.equal(await env.host.otherChanges(env.task), 'Кроме моих push за это время изменилось: refs/heads/main, origin refs/tags/v9.');
+  fs.rmSync(path.join(env.root, 'origin.git'), { recursive: true });
+  assert.match(await env.host.otherChanges(env.task), /не удалось/);
+});

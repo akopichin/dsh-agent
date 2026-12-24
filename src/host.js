@@ -4,6 +4,7 @@ import path from 'node:path';
 
 import { classify } from './host-command.js';
 import { execute } from './host-process.js';
+import { readJson } from './json-file.js';
 
 const GIT_TIMEOUT_MS = 30_000;
 const COMMAND_TIMEOUT_MS = 10 * 60_000;
@@ -131,9 +132,14 @@ export class Host {
     if (!question?.options.some((option) => option.key === key)) return false;
     if (question.message !== null) this.#telegram.removeButtons(question.message);
     const { command, grant } = question;
-    if (grant) return this.#store.moveGrant(id, 'waiting', key === 'yes' ? 'active' : 'closed');
+    if (grant) {
+      this.#store.moveGrant(id, 'waiting', key === 'yes' ? 'active' : 'closed');
+      this.#tell(key === 'yes' ? '📌 Договорились. Отменить можно словами, список: /agreements' : 'Хорошо, буду спрашивать каждый раз.');
+      return true;
+    }
     if (key === 'reject') {
       this.#store.moveCommand(id, 'waiting', 'rejected');
+      this.#tell(`Отклонено: ${command.command}`);
       this.#reply(command, 'владелец отклонил', 'Не повторяй её и не ищи обход. Если без неё никак, спроси владельца через ask_owner.');
       return true;
     }
@@ -153,6 +159,35 @@ export class Host {
       if (message !== null) this.#telegram.removeButtons(message);
     }
     for (const { id, task } of this.#store.grantsIn('active')) if (task === taskId) this.#store.moveGrant(id, 'active', 'closed');
+  }
+
+  /** Запоминает ветки и теги проекта до начала задачи. */
+  async remember(task) {
+    const refs = await this.#refs(task.cwd);
+    fs.writeFileSync(path.join(this.#taskFolder(task), 'refs.json'), JSON.stringify({ refs }));
+  }
+
+  /** Что изменилось за время задачи помимо команд, которые выполнил сам плагин. Пусто: ничего. */
+  async otherChanges(task) {
+    const { refs: before } = readJson(path.join(this.#taskFolder(task), 'refs.json'), { refs: null });
+    if (before === null) return '';
+    const after = await this.#refs(task.cwd);
+    if (after === null) return 'Сверить ветки и теги не удалось.';
+    const own = this.#store.commandsIn('done').filter((command) => command.task === task.id).flatMap(({ plan }) => plan.push.map(({ dst, sha }) => `origin ${dst} ${sha}`));
+    const changed = Object.keys({ ...before, ...after }).filter((name) => before[name] !== after[name] && !own.includes(`${name} ${after[name]}`));
+    return changed.length === 0 ? '' : `Кроме моих push за это время изменилось: ${changed.join(', ')}.`;
+  }
+
+  /** Основная ветка здесь и на сервере, теги на сервере. null: не репозиторий или нет сети. */
+  async #refs(folder) {
+    const { defaultBranches } = await this.#names(folder);
+    const [local, remote] = await Promise.all([
+      this.#read(folder, 'for-each-ref', '--format=%(objectname)%09%(refname)', ...defaultBranches.map((name) => `refs/heads/${name}`)),
+      this.#read(folder, 'ls-remote', 'origin', ...defaultBranches.map((name) => `refs/heads/${name}`), 'refs/tags/*'),
+    ]);
+    if (local === null || remote === null) return null;
+    const parse = (text, prefix) => text.split('\n').map((line) => line.split('\t')).filter(([, name]) => name && !name.endsWith('^{}')).map(([sha, name]) => [`${prefix}${name}`, sha]);
+    return Object.fromEntries([...parse(local, ''), ...parse(remote, 'origin ')]);
   }
 
   /** Одно напоминание о команде, которая ждёт больше часа. */
