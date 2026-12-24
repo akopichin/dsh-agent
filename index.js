@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { AfmServe } from './src/afm-serve.js';
 import { Brain, EMPTY_BRAIN } from './src/brain.js';
@@ -12,6 +13,7 @@ import { desktopApi } from './src/desktop-api.js';
 import { Host } from './src/host.js';
 import { execute } from './src/host-process.js';
 import { readJson, writeJson } from './src/json-file.js';
+import { CLAUDE_MARK, Mailbox } from './src/mailbox.js';
 import { Reports } from './src/reports.js';
 import { transcribe } from './src/speech.js';
 import { Store } from './src/store.js';
@@ -50,6 +52,7 @@ function start(ctx, root, config, log) {
     clodik,
     serveFile = path.join(os.homedir(), '.afm/serve/host.json'),
     pollMs,
+    mail = fileURLToPath(new URL('./mail', import.meta.url)),
   } = config;
   const stop = new AbortController();
   const brainFile = path.join(root, 'brain.json');
@@ -115,7 +118,14 @@ function start(ctx, root, config, log) {
     openChannel: ({ id, cwd: folder }) => new ClodikChannel({ id, cwd: folder, root: path.join(root, 'workers'), command: clodik }),
     log,
   });
+  const mailbox = new Mailbox({
+    folder: mail,
+    toOwner: (text) => telegram.send(`${CLAUDE_MARK} ${text}`, stop.signal),
+    toAgent: (text) => tasks.notifyMain(`📨 От Claude, не от владельца:\n\n${text}`),
+    log,
+  });
   const commands = {
+    '/claude': (text) => mailbox.send(text),
     '/tasks': () => describe(tasks.list()),
     '/brain': (model) => (model ? brain.use(model) : brain.describe()),
     '/brain_backup': (model) => (model ? brain.setBackup(model) : brain.describe()),
@@ -144,12 +154,13 @@ function start(ctx, root, config, log) {
     stopHeartbeat();
     stop.abort();
     brain.close();
+    mailbox.close();
     await Promise.all([tasks.close(), host.close(), watcher.close(), reports.close()]);
     store.close();
   });
   ctx.effect(() => fixImageLimit(ctx.attachments));
   ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/dsh-agent/api', handler: desktopApi(host) }));
-  ctx.provide('dshAgent', { tasks, host, watcher, reports });
+  ctx.provide('dshAgent', { tasks, host, watcher, reports, mailbox });
   // Впереди Desktop: он забирает запрос себе и дальше не передаёт.
   ctx.on('approval/request', (request, next) => bridge.approve(request, next), { prepend: true });
   ctx.on('user-questions/request', (request, next) => bridge.answer(request, next), { prepend: true });

@@ -1,12 +1,13 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 
+import { CLAUDE_MARK } from './mailbox.js';
 import { OwnerQuestions } from './owner-questions.js';
 import { eventIdOf } from './tasks.js';
 
 const TELEGRAM_REQUEST = /^tg-/;
 /** Id задачи стоит в начале и в конце вопроса: длинный вопрос Telegram получает частями. */
 const TASK_QUESTION = /^❓ Вопрос по задаче .*\(([\da-f]{8})\)$|^↩️ .*\(([\da-f]{8})\)$/m;
-const COMMAND = /^(\/\w+)(?:\s+(\S.*))?$/;
+const COMMAND = /^(\/\w+)(?:\s+(\S[^]*))?$/;
 const HOST_BUTTON = /^host:([\da-f]+):(\w+)$/;
 const MAIN_PRESET = 'dsh-agent-main';
 // Telegram гасит «печатает…» через 5 секунд.
@@ -170,6 +171,10 @@ export class ChatBridge {
 
   /** Реплай на вопрос по задаче уходит в неё, минуя главного. false: это обычное сообщение. */
   async #answerTask({ reply_to_message: question }, text, signal) {
+    if (question?.from?.is_bot && question.text?.startsWith(CLAUDE_MARK)) {
+      await this.#telegram.send(await this.#runCommand('/claude', text), signal);
+      return true;
+    }
     const [, first, last] = (question?.from?.is_bot && TASK_QUESTION.exec(question.text)) || [];
     if (!first && !last) return false;
     const result = await this.#tasks.ownerAnswer(first ?? last, question.text.replace(/\n*^↩️ .*$/m, ''), text).catch((error) => `Не передал: ${error.message}`);

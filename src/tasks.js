@@ -188,6 +188,12 @@ export class Tasks {
     this.#notify(task, 'leader', text);
   }
 
+  /** Реплика главному, не связанная с задачей. */
+  notifyMain(text) {
+    this.#store.addEvent(null, 'main', text);
+    this.#deliver();
+  }
+
   /** Активная задача по id. */
   byId(id) {
     return this.#active(this.#store.task(id));

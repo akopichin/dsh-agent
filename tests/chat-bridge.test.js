@@ -445,3 +445,13 @@ test('команда получает параметр, её ошибка вид
   await wait(() => turns.length === 2);
   assert.deepEqual(turns, ['error', 'completed']);
 });
+
+test('реплай на сообщение Claude уходит ему, многострочная команда не теряется', async (t) => {
+  const passed = [];
+  const { sessions, telegram } = setup(t, undefined, undefined, { '/claude': (text) => { passed.push(text); return 'передал'; } });
+  telegram.write(1, '/claude раз\nдва');
+  telegram.attach(2, { text: 'да, пушь', reply_to_message: { from: { is_bot: true }, text: '💬 Claude: готово' } });
+  await wait(() => passed.length === 2);
+  assert.deepEqual(passed, ['раз\nдва', 'да, пушь']);
+  assert.equal(sessions.log.filter(({ text }) => /пушь/.test(text ?? '')).length, 0);
+});

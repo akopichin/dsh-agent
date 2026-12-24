@@ -5,7 +5,7 @@ const number = (description) => ({ type: 'number', description });
 const flag = (description) => ({ type: 'boolean', description });
 
 const TOOLS = {
-  main: ({ tasks, host, reports }) => [
+  main: ({ tasks, host, reports, mailbox }) => [
     tool('task_create', 'Создать задачу и отдать её отдельному ведущему. Возвращается сразу, работа идёт в фоне.', {
       title: text('Короткое название'),
       cwd: text('Папка проекта, например ~/work/personal/afm'),
@@ -23,6 +23,9 @@ const TOOLS = {
     tool('report_every', 'Присылать владельцу отчёт о задаче по таймеру. Работает без тебя.', {
       task: text('id задачи'), minutes: number('Раз в сколько минут. 0 выключает'),
     }, (args) => reports.set(tasks.byId(args.task), args.minutes)),
+    tool('claude_send', 'Передать сообщение Claude, с которым владелец работает в терминале. Это не clodik и не задача. Ответ придёт владельцу отдельным сообщением.', {
+      text: text('Слова владельца без пересказа'),
+    }, (args) => mailbox.send(args.text)),
     tool('agree', 'Предложить владельцу договорённость: что делать на Mac без вопросов. Действует, только когда он нажмёт «Да».', {
       task: text('id задачи. Пустая строка: договорённость постоянная'),
       repo: text('Папка проекта'),
