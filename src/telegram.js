@@ -84,8 +84,9 @@ export class Telegram {
     return Buffer.from(await response.arrayBuffer());
   }
 
-  async react(messageId) {
-    await this.#decorate('setMessageReaction', { message_id: messageId, reaction: [{ type: 'emoji', emoji: '👀' }] });
+  /** Набор реакций задаёт Telegram, песочных часов в нём нет. */
+  async react(messageId, emoji = '👀') {
+    await this.#decorate('setMessageReaction', { message_id: messageId, reaction: [{ type: 'emoji', emoji }] });
   }
 
   async typing() {

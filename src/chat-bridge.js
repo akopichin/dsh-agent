@@ -136,12 +136,12 @@ export class ChatBridge {
 
   async #receive(updateId, message, signal) {
     // Сразу и без ожидания: пока помощник занят, сообщение может долго стоять в очереди DSH.
-    this.#telegram.react(message.message_id);
+    const sound = message.voice ?? message.audio;
+    const reacted = this.#telegram.react(message.message_id, sound ? '✍' : '👀');
     const { text } = message;
     const image = imageOf(message);
     if (image) return this.#receiveImage(updateId, message, image, signal);
-    const sound = message.voice ?? message.audio;
-    if (sound) return this.#receiveVoice(updateId, message, sound.file_id, signal);
+    if (sound) return this.#receiveVoice(updateId, message, sound.file_id, reacted, signal);
     if (text === undefined) return this.#telegram.send('Понимаю текст, голосовые и картинки (JPEG, PNG, WebP, GIF).', signal);
     if (text === '/start') return this.#telegram.send('На связи. Пиши сюда или в DSH Desktop, это один разговор.', signal);
     if (text === '/status') return this.#telegram.send(this.#status(), signal);
@@ -167,7 +167,7 @@ export class ChatBridge {
   }
 
   /** Распознанный текст показывается владельцу: ошибку распознавания должно быть видно. */
-  async #receiveVoice(updateId, message, fileId, signal) {
+  async #receiveVoice(updateId, message, fileId, reacted, signal) {
     let text;
     this.#telegram.typing();
     try {
@@ -175,6 +175,9 @@ export class ChatBridge {
     } catch (error) {
       signal.throwIfAborted();
       return this.#telegram.send(`Не смог разобрать голосовое: ${error.message}`, signal);
+    } finally {
+      // ✍ меняется на 👀, только когда дошла: иначе реакции могли бы прийти в обратном порядке.
+      reacted.then(() => this.#telegram.react(message.message_id));
     }
     if (text === '') return this.#telegram.send('В голосовом не слышно речи.', signal);
     await this.#telegram.send(`🎤 ${text}`, signal, { plain: true });

@@ -58,6 +58,7 @@ class FakeSessions extends EventEmitter {
 class FakeTelegram extends EventEmitter {
   sent = [];
   reactions = [];
+  emojis = [];
   typings = 0;
   removed = 0;
   pending = [];
@@ -96,7 +97,7 @@ class FakeTelegram extends EventEmitter {
 
   async acceptButton() {}
 
-  async react(id) { this.reactions.push(id); }
+  async react(id, emoji = '👀') { this.reactions.push(id); this.emojis.push(emoji); }
 
   async typing() { this.typings += 1; }
 }
@@ -157,6 +158,8 @@ test('картинка уходит в DSH вместе с подписью, с�
 test('голосовое становится репликой, распознанный текст виден', async (t) => {
   const { sessions, telegram } = setup(t);
   telegram.attach(1, { voice: { file_id: 'сделай отчёт' } });
+  await wait(() => telegram.emojis.length === 2);
+  assert.deepEqual(telegram.emojis, ['✍', '👀']);
   telegram.attach(2, { voice: { file_id: ' ' } });
   telegram.attach(3, { voice: { file_id: 'шум' } });
   await wait(() => telegram.sent.length >= 3);
