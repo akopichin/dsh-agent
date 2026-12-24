@@ -101,8 +101,12 @@ export class Host {
     // Пока читали репозиторий, многое могло измениться.
     this.#refuseWhenPaused();
     if (this.#store.task(task.id).status !== 'active') throw new Error('Задача уже остановлена');
-    const same = this.#open(task.id).find((other) => other.repo === repoId && other.command === command);
-    if (same) return same.state === 'running' ? 'Эта команда уже выполняется, вывод придёт сам.' : 'Об этой команде я уже спросил, жду владельца.';
+    for (const other of this.#open(task.id).filter((open) => open.folder === folder && open.command === command)) {
+      const same = JSON.stringify(other.plan) === JSON.stringify(plan);
+      if (same) return other.state === 'running' ? 'Эта команда уже выполняется, вывод придёт сам.' : 'Об этой команде я уже спросил, жду владельца.';
+      // Появился новый коммит: вопрос о старом больше не нужен.
+      if (this.#store.moveCommand(other.id, 'waiting', 'rejected') && other.message !== null) this.#telegram.removeButtons(other.message);
+    }
     const allowed = plan.needs.every((action) => this.#store.isGranted({ task: task.id, repo: repoId, action, command }));
     const saved = this.#store.addCommand({ task: task.id, repo: repoId, folder, command, plan, question, state: allowed ? 'running' : 'waiting' });
     if (allowed) {
@@ -162,7 +166,10 @@ export class Host {
     }
     if (key === 'task') this.#store.addGrant({ task: command.task, repo: command.repo, actions: command.plan.needs, state: 'active' });
     if (key === 'always') this.#store.addGrant({ repo: command.repo, actions: ['ask'], command: command.command, state: 'active' });
-    this.#track(this.#performApproved(command));
+    this.#track(this.#performApproved(command).catch((error) => {
+      if (this.#stop.signal.aborted) return;
+      this.#cancelled(command, `не удалось начать: ${error.message}`);
+    }));
     return true;
   }
 
@@ -234,13 +241,17 @@ export class Host {
 
   /** Коммит push и PR закреплён в самой команде, для остальных проверяется, что проект тот же, что видел владелец. */
   async #performApproved(command) {
-    const { id, folder, plan } = command;
-    const pinned = plan.push.length > 0 || plan.pr !== undefined;
-    if (pinned || (await this.#head(folder)).sha === plan.head.sha) return this.#perform(command);
-    this.#store.moveCommand(id, 'running', 'failed');
-    this.#reply(command, 'не выполнена', 'Пока владелец отвечал, в проекте сменился коммит, а он разрешал прежний. Если команда ещё нужна, пришли её снова.');
-    this.#tell(`⚠️ Не выполнил: пока ты отвечал, в проекте сменился коммит.\n\n${command.command}`);
-    return undefined;
+    const { folder, plan } = command;
+    const pinned = plan.push.length > 0 || plan.removed?.length > 0 || plan.pr !== undefined;
+    const head = pinned ? null : await this.#head(folder);
+    if (pinned || head?.sha === plan.head.sha) return this.#perform(command);
+    return this.#cancelled(command, head ? 'пока владелец отвечал, в проекте сменился коммит, а он разрешал прежний' : `папки ${folder} больше нет`);
+  }
+
+  #cancelled(command, reason) {
+    if (!this.#store.moveCommand(command.id, 'running', 'failed')) return;
+    this.#reply(command, 'не выполнена', `Причина: ${reason}. Если команда ещё нужна, пришли её снова.`);
+    this.#tell(`⚠️ Не выполнил: ${reason}.\n\n${command.command}`);
   }
 
   async #perform({ id, folder, command, plan, task }) {
@@ -327,7 +338,7 @@ export class Host {
     const branch = await this.#read(folder, 'rev-parse', '--abbrev-ref', '--symbolic-full-name', 'HEAD');
     if (branch === null) return await this.#read(folder, 'rev-parse', '--git-dir') === null ? null : { branch: '(пусто)', sha: '', title: 'коммитов нет' };
     const [sha, title] = (await this.#read(folder, 'log', '-1', '--format=%H%n%s')).split('\n');
-    return { branch: branch.replace(/^refs\/heads\//, ''), sha, title };
+    return { branch: branch === 'HEAD' ? 'вне веток' : branch.replace(/^refs\/heads\//, ''), sha, title };
   }
 
   /** Разрешается именно показанный коммит: ветка может уйти вперёд, пока владелец думает. */

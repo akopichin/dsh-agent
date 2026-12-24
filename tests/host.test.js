@@ -291,6 +291,31 @@ test('повтор той же команды не создаёт второго
   await env.run('git push origin feat');
   assert.match(await env.run('git push origin feat'), /уже спросил/);
   assert.equal(env.host.pending().length, 1);
+  await wait(() => env.store.commandsIn('waiting')[0].message !== null);
+  const fresh = env.commit('исправление');
+  assert.match(await env.run('git push origin feat'), /Нужно разрешение/);
+  assert.equal(env.host.pending().length, 1);
+  await wait(() => env.asked.length === 2);
+  assert.deepEqual(env.removed, [1]);
+  assert.equal(env.press(0, 'once'), false);
+  env.press(1, 'once');
+  await wait(() => env.replies.length === 1);
+  assert.equal(env.remote('refs/heads/feat'), fresh);
+});
+
+test('в соседнем worktree та же команда спрашивается отдельно, удалённая папка не держит задачу', async (t) => {
+  const env = setup(t);
+  const other = path.join(env.base, 'other');
+  env.git('worktree', 'add', '-q', other, 'main');
+  await env.run('make x');
+  assert.match(await env.host.run(env.task, { repo: other, command: 'make x' }), /Нужно разрешение/);
+  await wait(() => env.asked.length === 2);
+  fs.rmSync(other, { recursive: true });
+  env.press(1, 'once');
+  await wait(() => env.replies.length === 1);
+  assert.match(env.replies[0], /не выполнена[^]*больше нет/);
+  env.press(0, 'reject');
+  assert.equal(env.host.busy(env.task.id), false);
 });
 
 test('переменные окружения и встроенные команды работают через оболочку', async (t) => {

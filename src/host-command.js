@@ -8,11 +8,11 @@
  */
 export function classify(command, { defaultBranches, tags }) {
   const argv = tokenize(command);
-  if (argv ? ['gh', 'auth', 'token'].every((word) => argv.includes(word)) : TOKEN.test(command)) return refuse('Секреты не показываю');
   const known = argv && Object.hasOwn(PROGRAMS, argv[0]) ? PROGRAMS[argv[0]](argv.slice(1), { defaultBranches, tags }) : null;
   if (known) return known.refuse ? known : { argv, push: [], ...known };
   // Иначе коммит нельзя ни показать, ни закрепить.
-  if (argv ? argv[0] === 'git' && argv.includes('push') : PUSH.test(command)) return refuse(SIMPLE_PUSH);
+  if (PUSH.test(command)) return refuse(SIMPLE_PUSH);
+  if (TOKEN.test(command)) return refuse('Секреты не показываю');
   return { argv, push: [], needs: ['ask'] };
 }
 
@@ -20,8 +20,9 @@ const READ = { needs: [] };
 const refuse = (reason) => ({ refuse: reason });
 const needs = (...actions) => ({ needs: [...new Set(actions)] });
 
-const TOKEN = /\bgh\b[^]*\bauth\b[^]*\btoken\b/;
-const PUSH = /\bgit\b[^;&|\n]*\spush\b/;
+// Ищутся во всём тексте: перед командой бывают переменные, путь или sh -c.
+const TOKEN = /\bgh\s+auth\s+token\b/;
+const PUSH = /\bgit\s+(-\S+\s+([^-\s]\S*\s+)?)*push\b/;
 const SIMPLE_PUSH = 'Push присылай отдельной командой в простой форме: git push origin ветка. Ветки и теги называй по имени, лишние флаги убери';
 const NAME = /^[\p{L}\d_][\p{L}\d_.\/+-]*$/u;
 
@@ -110,8 +111,9 @@ const GIT = {
   branch(args) {
     const removal = parse(args, { flags: '-d -D --delete' });
     if (removal?.found.size > 0 && removal.rest.length > 0) return needs('delete');
-    const listing = parse(args, { flags: '-v -vv -a -r --all --show-current --list', equal: '--merged --no-merged --contains' });
-    return listing && (listing.rest.length === 0 || listing.found.has('--list')) ? READ : null;
+    const listing = parse(args, { flags: '-v -vv -a -r --all --show-current --list --merged --no-merged --contains' });
+    const filtered = ['--list', '--merged', '--no-merged', '--contains'].some((flag) => listing?.found.has(flag));
+    return listing && (listing.rest.length === 0 || filtered) ? READ : null;
   },
   tag(args) {
     const listing = parse(args, { flags: '-l --list -n' });
