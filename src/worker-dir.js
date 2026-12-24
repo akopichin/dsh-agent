@@ -1,7 +1,8 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const EMPTY_STATE = { sessionId: null, cwd: null, pendingTurn: null };
+const EMPTY_STATE = { sessionId: null, sessionUsed: false, pendingTurn: null, pendingSent: false };
 
 /** Папка исполнителя: состояние, журнал, последний ответ. Пишет в неё только один канал. */
 export class WorkerDir {
@@ -41,10 +42,12 @@ export class WorkerDir {
   }
 
   lock() {
-    const owner = readPid(this.#file('lock'));
-    if (owner !== null && isAlive(owner)) throw new Error(`Канал ${path.basename(this.#dir)} уже открыт процессом ${owner}`);
+    const owner = readOwner(this.#file('lock'));
+    if (owner !== '' && owner === processIdentity(Number.parseInt(owner, 10))) {
+      throw new Error(`Канал ${path.basename(this.#dir)} уже открыт процессом ${owner}`);
+    }
     fs.rmSync(this.#file('lock'), { force: true });
-    fs.writeFileSync(this.#file('lock'), String(process.pid), { flag: 'wx' });
+    fs.writeFileSync(this.#file('lock'), processIdentity(process.pid), { flag: 'wx' });
   }
 
   unlock() {
@@ -56,19 +59,22 @@ export class WorkerDir {
   }
 }
 
-function readPid(file) {
+function readOwner(file) {
   try {
-    return Number(fs.readFileSync(file, 'utf8'));
+    return fs.readFileSync(file, 'utf8');
   } catch {
-    return null;
+    return '';
   }
 }
 
-function isAlive(pid) {
+/** Pid с временем запуска: после перезагрузки тот же pid достаётся другому процессу. */
+function processIdentity(pid) {
   try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error.code === 'EPERM';
+    const startedAt = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
+      encoding: 'utf8', env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' }, stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    return `${pid} ${startedAt.trim()}`;
+  } catch {
+    return null;
   }
 }

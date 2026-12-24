@@ -36,9 +36,10 @@ function setup(t) {
   };
 }
 
+const attempt = (check) => { try { return check(); } catch { return false; } };
 const recovery = (text) => `${RECOVERY_TEXT}\n\nПоследнее поручение:\n${text}`;
 
-const until = async (check) => { while (!check()) await new Promise((resolve) => { setTimeout(resolve, 5); }); };
+const until = async (check) => { while (!attempt(check)) await new Promise((resolve) => { setTimeout(resolve, 5); }); };
 
 test('реплики идут в одну сессию с полными правами внутри контейнера', async (t) => {
   const env = setup(t);
@@ -127,8 +128,7 @@ test('реплика на ходу доходит, вторая обычная �
   const channel = env.open();
   await assert.rejects(channel.steer('рано'), /не работает/);
   const answer = channel.ask('жди');
-  await until(() => channel.busy && fs.existsSync(path.join(env.store, `${channel.sessionId}.json`))
-    && env.session(channel.sessionId).prompts.length === 1);
+  await until(() => env.session(channel.sessionId).prompts.length === 1);
   await assert.rejects(channel.ask('ещё'), /уже работает/);
   await channel.steer('быстрее');
   assert.equal((await answer).text, 'учёл: быстрее');
@@ -138,7 +138,7 @@ test('прерывание заканчивает реплику', async (t) => 
   const env = setup(t);
   const channel = env.open();
   const answer = channel.ask('жди');
-  await until(() => channel.sessionId && env.session(channel.sessionId).prompts.length === 1);
+  await until(() => env.session(channel.sessionId).prompts.length === 1);
   channel.interrupt();
   assert.equal((await answer).stopReason, 'cancelled');
 });
@@ -180,7 +180,7 @@ test('дописанное на ходу не теряется при обрыв
   const env = setup(t);
   const channel = env.open();
   const answer = channel.ask('жди');
-  await until(() => channel.sessionId && env.session(channel.sessionId).prompts.length === 1);
+  await until(() => env.session(channel.sessionId).prompts.length === 1);
   await channel.steer('упади').catch(() => {});
   await answer;
   assert.equal(env.session(channel.sessionId).prompts[1], recovery('жди\n\nупади'));
@@ -203,4 +203,102 @@ test('во время ожидания сети реплику можно доп
   await channel.close();
   await closed;
   assert.equal(env.state().pendingTurn, 'сеть');
+});
+
+test('смерть Claude внутри живого адаптера чинится перезапуском', async (t) => {
+  const env = setup(t);
+  const channel = env.open();
+  assert.equal((await channel.ask('claude умер')).text, 'реплик: 2, режим: bypassPermissions');
+  assert.equal(env.starts().length, 2);
+});
+
+test('остановленный контейнер не выдаёт прерванную реплику за законченную', async (t) => {
+  const env = setup(t);
+  const channel = env.open();
+  const answer = channel.ask('жди');
+  await until(() => env.session(channel.sessionId).prompts.length === 1);
+  process.kill(env.starts()[0], 'SIGTERM');
+  assert.equal((await answer).stopReason, 'end_turn');
+  assert.deepEqual(env.session(channel.sessionId).prompts, ['жди', recovery('жди')]);
+});
+
+test('сессия, до которой не дошла ни одна реплика, создаётся заново', async (t) => {
+  const env = setup(t);
+  const channel = env.open();
+  fs.writeFileSync(path.join(env.store, 'die-on-prompt'), '');
+  assert.equal((await channel.ask('раз')).text, 'реплик: 1, режим: bypassPermissions');
+  assert.deepEqual(env.session(channel.sessionId).prompts, ['раз']);
+});
+
+test('пропавшая сессия с историей не подменяется новой', async (t) => {
+  const env = setup(t);
+  const channel = env.open();
+  await channel.ask('раз');
+  await channel.close();
+  fs.rmSync(path.join(env.store, `${channel.sessionId}.json`));
+  await assert.rejects(env.open().ask('два'), /не найдена/);
+});
+
+test('дописанное и прерванное во время подключения действует', async (t) => {
+  const env = setup(t);
+  fs.writeFileSync(path.join(env.store, 'slow'), '');
+  const channel = env.open();
+  let answer = channel.ask('основа');
+  await until(() => env.starts().length === 1);
+  await channel.steer('дополнение');
+  await answer;
+  assert.deepEqual(env.session(channel.sessionId).prompts, ['основа\n\nдополнение']);
+  await channel.close();
+
+  const next = env.open();
+  answer = next.ask('не надо');
+  await until(() => env.starts().length === 2);
+  next.interrupt();
+  assert.equal((await answer).stopReason, 'cancelled');
+  assert.equal(env.session(next.sessionId).prompts.length, 1);
+});
+
+test('зависший запуск обрывается по сроку', async (t) => {
+  const env = setup(t);
+  const channel = env.open({ command: ['sleep', '100'], connectTimeoutMs: 20 });
+  await assert.rejects(channel.ask('раз'), /три раза подряд/);
+});
+
+test('новая реплика не затирает незаконченную', async (t) => {
+  const env = setup(t);
+  const channel = env.open();
+  await channel.ask('раз');
+  fs.writeFileSync(path.join(env.store, 'broken'), '');
+  await assert.rejects(channel.ask('умри'), /три раза подряд/);
+  fs.rmSync(path.join(env.store, 'broken'));
+  await channel.ask('два');
+  assert.equal(env.session(channel.sessionId).prompts.at(-1), recovery('умри\n\nдва'));
+});
+
+test('об остановке между репликами канал сообщает сразу', async (t) => {
+  const env = setup(t);
+  const channel = env.open();
+  await channel.ask('раз');
+  let stopped = false;
+  channel.on('stopped', () => { stopped = true; });
+  process.kill(env.starts()[0], 'SIGKILL');
+  await until(() => stopped);
+});
+
+test('чужой процесс с тем же pid не держит блокировку', async (t) => {
+  const env = setup(t);
+  fs.mkdirSync(path.dirname(env.lock), { recursive: true });
+  fs.writeFileSync(env.lock, `${process.pid} Thu Jan  1 00:00:00 1970`);
+  await env.open().ask('раз');
+});
+
+test('сообщение после фоновой команды доходит отдельно от реплик', async (t) => {
+  const env = setup(t);
+  const channel = env.open();
+  const messages = [];
+  channel.on('message', (text) => messages.push(text));
+  await channel.ask('фон');
+  await until(() => messages.length === 1);
+  assert.deepEqual(messages, ['фон закончен']);
+  assert.equal(env.file('answer.md'), 'фон закончен');
 });

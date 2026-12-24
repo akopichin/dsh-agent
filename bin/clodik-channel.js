@@ -15,6 +15,8 @@ if (!values.id) {
 
 const channel = new ClodikChannel({ id: values.id, cwd: values.cwd, command: values.command?.split(' ') });
 channel.on('restart', (attempt) => console.log(`[обрыв, поднимаю заново, попытка ${attempt}]`));
+channel.on('message', (text) => console.log(`\n${text}\n[сообщение после фоновой команды]`));
+channel.on('stopped', () => console.log('[контейнер остановлен, подниму со следующей репликой]'));
 channel.on('waiting', (reason) => console.log(`[нет ответа от Claude, жду: ${reason}]`));
 channel.on('update', (update) => {
   if (update.sessionUpdate === 'tool_call') console.log(`[${update.title}]`);

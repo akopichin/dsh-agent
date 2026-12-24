@@ -5,7 +5,7 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
-import { AcpConnection, ConnectionLost } from './acp-connection.js';
+import { AcpConnection, AcpError, ConnectionLost } from './acp-connection.js';
 import { WorkerDir } from './worker-dir.js';
 
 export const RECOVERY_TEXT = 'Связь прервалась, проверь состояние и продолжай.';
@@ -16,6 +16,9 @@ const CLIENT_CAPABILITIES = {
   session: { notices: {} },
   _meta: { jetbrains: { air: { version: 1, capabilities: ['sessionFailure'] } } },
 };
+
+const AUTH_REQUIRED = -32000;
+const NOT_FOUND = -32002;
 
 const MAX_FAILURES = 3;
 // Процесс, проживший столько, поднялся удачно: его обрыв начинает счёт неудач заново.
@@ -33,13 +36,15 @@ export class ClodikChannel extends EventEmitter {
   #locked = false;
   #closed = false;
   #turn = null;
+  /** Текст, который Claude пишет сам, когда завершилась его фоновая команда. */
+  #background = '';
 
   constructor({
     id, cwd, root = path.join(os.homedir(), '.dsh-agent/workers'), command = ['clodik', '--acp'], env = process.env,
-    restartDelayMs = 2000, outageDelayMs = 60_000,
+    restartDelayMs = 2000, outageDelayMs = 60_000, connectTimeoutMs = 120_000,
   }) {
     super();
-    this.#options = { id, cwd, command, env, restartDelayMs, outageDelayMs };
+    this.#options = { id, cwd, command, env, restartDelayMs, outageDelayMs, connectTimeoutMs };
     this.#dir = new WorkerDir(root, id);
     this.#state = this.#dir.readState();
   }
@@ -50,7 +55,7 @@ export class ClodikChannel extends EventEmitter {
 
   /** Реплика отложена: канал ждёт, пока вернётся сеть или поднимется процесс. */
   get waiting() {
-    return this.#turn?.pause != null;
+    return this.#turn?.waiting ?? false;
   }
 
   get connected() {
@@ -61,52 +66,59 @@ export class ClodikChannel extends EventEmitter {
     return this.#state.sessionId;
   }
 
-  /** Отправляет реплику и ждёт итогового ответа. Обрывы внутри переживает сама. */
+  /** Отправляет реплику и ждёт итогового ответа. Незаконченная прошлая реплика уходит вместе с ней. */
   async ask(text) {
-    this.#assertIdle();
-    this.#lock();
-    this.#save({ pendingTurn: text });
+    this.#open();
     this.#dir.log({ type: 'ask', text });
-    return this.#runTurn(text);
+    if (this.#state.pendingTurn === null) this.#save({ pendingTurn: text, pendingSent: false });
+    else this.#appendToPending(text);
+    return this.#runTurn();
   }
 
   /** Доводит реплику, которую прошлый канал не успел закончить. */
   async resumePending() {
-    this.#assertIdle();
-    this.#lock();
-    const { sessionId, pendingTurn } = this.#state;
-    if (pendingTurn === null) return null;
-    return this.#runTurn(sessionId === null ? pendingTurn : recovery(pendingTurn));
+    this.#open();
+    return this.#state.pendingTurn === null ? null : this.#runTurn();
   }
 
   /** Дописывает в идущую реплику, не дожидаясь её конца. */
   async steer(text) {
-    if (!this.busy) throw new Error('Агент сейчас не работает, отправь обычную реплику');
-    this.#save({ pendingTurn: `${this.#state.pendingTurn}\n\n${text}` });
+    if (!this.busy) throw new Error(IDLE_MESSAGE);
+    this.#appendToPending(text);
     this.#dir.log({ type: 'steer', text });
-    // Не дошедшее сейчас уйдёт вместе с повтором поручения.
-    if (this.waiting || !this.connected) return;
-    await this.#connection.request('_session/steering', { sessionId: this.sessionId, prompt: textBlocks(text) });
+    // Поручение ещё не у агента: дописанное уйдёт вместе с ним.
+    if (!this.#turn.prompting) return;
+    try {
+      const { outcome } = await this.#connection.request('_session/steering', {
+        sessionId: this.sessionId, prompt: textBlocks(text), _meta: { steering: { idleBehavior: 'promptRequired' } },
+      });
+      if (outcome === 'promptRequired') throw new Error(IDLE_MESSAGE);
+    } catch (error) {
+      // После обрыва агент получит поручение заново, уже с дописанным.
+      if (!isBreak(error)) throw error;
+    }
   }
 
   interrupt() {
-    if (this.waiting) this.#turn.pause.abort('cancelled');
-    else if (this.busy && this.connected) this.#connection.notify('session/cancel', { sessionId: this.sessionId });
+    if (!this.busy) return;
+    this.#turn.stop.abort();
+    if (this.#turn.prompting) this.#connection.notify('session/cancel', { sessionId: this.sessionId });
   }
 
   /** Незаконченная реплика остаётся в состоянии, её доведёт resumePending следующего канала. */
   async close() {
     this.#closed = true;
-    this.#turn?.pause?.abort('closed');
+    this.#turn?.stop.abort();
     await this.#connection?.close();
     if (this.#locked) this.#dir.unlock();
     this.#locked = false;
   }
 
-  async #runTurn(firstPrompt) {
-    this.#turn = { text: '', pause: null };
+  async #runTurn() {
+    this.#finishBackground();
+    this.#turn = { text: '', prompting: false, waiting: false, stop: new AbortController() };
     try {
-      const answer = await this.#promptUntilAnswered(firstPrompt);
+      const answer = await this.#promptUntilAnswered();
       this.#dir.writeAnswer(answer.text);
       this.#dir.log({ type: 'answer', stopReason: answer.stopReason });
       this.#save({ pendingTurn: null });
@@ -119,53 +131,69 @@ export class ClodikChannel extends EventEmitter {
     }
   }
 
-  async #promptUntilAnswered(firstPrompt) {
-    let prompt = firstPrompt;
+  async #promptUntilAnswered() {
+    const { signal } = this.#turn.stop;
     let failures = 0;
     for (;;) {
       const startedAt = Date.now();
-      let prompted = false;
+      let delayMs = this.#options.outageDelayMs;
       try {
         await this.#connect();
-        this.#turn.text = '';
-        prompted = true;
-        const result = await this.#connection.request('session/prompt', { sessionId: this.sessionId, prompt: textBlocks(prompt) });
-        const failure = sessionFailure(result);
-        if (!failure) return { text: this.#turn.text, stopReason: result.stopReason };
-        if (!failure.actions.includes('retry')) throw new Error(failure.title);
-        this.#reportWaiting(failure);
+        const answer = await this.#prompt();
+        if (answer) return answer;
       } catch (error) {
-        if (!(error instanceof ConnectionLost)) {
-          // Агент отказал на саму реплику: доводить её после перезапуска незачем.
-          if (prompted) this.#save({ pendingTurn: null });
-          throw error;
+        if (!isBreak(error)) throw error;
+        await this.#connection.close();
+        if (!signal.aborted) {
+          failures = Date.now() - startedAt >= STABLE_MS ? 1 : failures + 1;
+          if (failures > MAX_FAILURES) throw new Error(`Агент не поднялся три раза подряд: ${error.message}`);
+          this.#dir.log({ type: 'restart', attempt: failures, reason: error.message });
+          this.emit('restart', failures);
+          delayMs = this.#options.restartDelayMs * failures;
         }
-        if (this.#closed) throw new Error('Канал закрыт, реплика осталась незаконченной');
-        failures = Date.now() - startedAt >= STABLE_MS ? 1 : failures + 1;
-        if (failures > MAX_FAILURES) throw new Error(`Агент не поднялся три раза подряд: ${error.message}`);
-        this.#dir.log({ type: 'restart', attempt: failures, reason: error.message });
-        this.emit('restart', failures);
-        if (await this.#pause(this.#options.restartDelayMs * failures) === 'cancelled') return { text: '', stopReason: 'cancelled' };
-        if (prompted) prompt = recovery(this.#state.pendingTurn);
-        continue;
       }
-      if (await this.#pause(this.#options.outageDelayMs) === 'cancelled') return { text: '', stopReason: 'cancelled' };
-      prompt = recovery(this.#state.pendingTurn);
+      await this.#pause(delayMs);
+      if (this.#closed) throw new Error('Канал закрыт, реплика осталась незаконченной');
+      if (signal.aborted) return { text: '', stopReason: 'cancelled' };
     }
   }
 
-  /** Возвращает причину, если ожидание прервали. */
-  async #pause(delayMs) {
-    const pause = new AbortController();
-    this.#turn.pause = pause;
+  /** Отдаёт агенту поручение. null, если Claude недоступен и поручение надо повторить позже. */
+  async #prompt() {
+    const turn = this.#turn;
+    const { pendingTurn, pendingSent } = this.#state;
+    this.#save({ pendingSent: true });
+    turn.text = '';
+    turn.prompting = true;
     try {
-      await sleep(delayMs, undefined, { signal: pause.signal });
-      return null;
-    } catch {
-      return pause.signal.reason;
+      const result = await this.#connection.request('session/prompt', {
+        sessionId: this.sessionId, prompt: textBlocks(pendingSent ? recovery(pendingTurn) : pendingTurn),
+      });
+      const failure = sessionFailure(result);
+      if (failure?.actions.includes('new_session')) throw new ConnectionLost(failure.title);
+      if (failure?.actions.includes('retry')) {
+        this.#reportWaiting(failure);
+        return null;
+      }
+      if (failure) throw new Error(failure.title);
+      // Так адаптер отвечает и на остановку контейнера.
+      if (result.stopReason === 'cancelled' && !turn.stop.signal.aborted) throw new ConnectionLost('агента остановили');
+      this.#save({ sessionUsed: true });
+      return { text: turn.text, stopReason: result.stopReason };
+    } catch (error) {
+      // Агент отказал на саму реплику: повторять её незачем.
+      if (!isBreak(error)) this.#save({ pendingTurn: null });
+      throw error;
     } finally {
-      this.#turn.pause = null;
+      turn.prompting = false;
     }
+  }
+
+  /** Прерывание реплики заканчивает ожидание раньше срока. */
+  async #pause(delayMs) {
+    this.#turn.waiting = true;
+    await sleep(delayMs, undefined, { signal: this.#turn.stop.signal }).catch(() => {});
+    this.#turn.waiting = false;
   }
 
   #reportWaiting({ title, details }) {
@@ -175,9 +203,8 @@ export class ClodikChannel extends EventEmitter {
   }
 
   async #connect() {
-    if (this.#closed) throw new Error('Канал закрыт');
     if (this.connected) return;
-    const { id, cwd, command, env } = this.#options;
+    const { id, cwd, command, env, connectTimeoutMs } = this.#options;
     const stderr = this.#dir.openStderr();
     const connection = new AcpConnection({
       command,
@@ -188,28 +215,49 @@ export class ClodikChannel extends EventEmitter {
     fs.closeSync(stderr);
     connection.onRequest = answerAgent;
     connection.on('notification', (method, params) => this.#receive(method, params));
+    connection.on('closed', () => {
+      if (!this.busy && !this.#closed) this.emit('stopped');
+    });
     this.#connection = connection;
+
+    // Прерывание и срок закрывают процесс, и ожидающий запрос падает как при обрыве.
+    const { signal } = this.#turn.stop;
+    const giveUp = () => connection.close(0);
+    const timer = setTimeout(giveUp, connectTimeoutMs);
+    signal.addEventListener('abort', giveUp);
     try {
       await this.#openSession(connection);
     } catch (error) {
       // Соединение без открытой сессии следующей реплике не годится.
       await connection.close();
       throw error;
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', giveUp);
     }
   }
 
   async #openSession(connection) {
-    const { cwd } = this.#options;
+    const place = { cwd: this.#options.cwd, mcpServers: [] };
     await connection.request('initialize', { protocolVersion: 1, clientCapabilities: CLIENT_CAPABILITIES });
-    const place = { cwd, mcpServers: [] };
-    if (this.sessionId === null) {
+    if (this.sessionId === null || !(await this.#resumeSession(connection, place))) {
       const { sessionId } = await connection.request('session/new', place);
-      this.#save({ sessionId, cwd });
-    } else {
-      await connection.request('session/resume', { ...place, sessionId: this.sessionId });
+      this.#save({ sessionId, sessionUsed: false, pendingSent: false });
     }
     // То же, что clodik делает в обычном режиме: внутри контейнера вопросов о правах нет.
     await connection.request('session/set_mode', { sessionId: this.sessionId, modeId: 'bypassPermissions' });
+  }
+
+  /** false, если сессии ещё нет на диске: Claude записывает её только с первой репликой. */
+  async #resumeSession(connection, place) {
+    try {
+      await connection.request('session/resume', { ...place, sessionId: this.sessionId });
+      return true;
+    } catch (error) {
+      if (error.code !== NOT_FOUND) throw error;
+      if (this.#state.sessionUsed) throw new Error(`Сессия Claude ${this.sessionId} не найдена, разговор продолжить нельзя`);
+      return false;
+    }
   }
 
   #receive(method, params) {
@@ -220,20 +268,32 @@ export class ClodikChannel extends EventEmitter {
     const failure = sessionFailure(update);
     if (failure) this.#reportWaiting(failure);
     if (this.#turn) this.#turn.text = extendAnswer(this.#turn.text, update);
+    else this.#background = extendAnswer(this.#background, update);
+    if (update._meta?.['_claude/origin']) this.#finishBackground();
     this.emit('update', update);
   }
 
-  #assertIdle() {
-    if (this.#closed) throw new Error('Канал закрыт');
-    if (this.busy) throw new Error('Агент уже работает, допиши через steer');
+  #finishBackground() {
+    const text = this.#background.trim();
+    this.#background = '';
+    if (text === '') return;
+    this.#dir.writeAnswer(text);
+    this.#dir.log({ type: 'message', text });
+    this.emit('message', text);
   }
 
-  #lock() {
+  #open() {
+    if (this.#closed) throw new Error('Канал закрыт');
+    if (this.busy) throw new Error('Агент уже работает, допиши через steer');
     if (this.#locked) return;
     this.#dir.lock();
     this.#locked = true;
     // Прошлый владелец мог успеть изменить состояние, пока блокировка была у него.
     this.#state = this.#dir.readState();
+  }
+
+  #appendToPending(text) {
+    this.#save({ pendingTurn: `${this.#state.pendingTurn}\n\n${text}` });
   }
 
   #save(change) {
@@ -242,8 +302,13 @@ export class ClodikChannel extends EventEmitter {
   }
 }
 
+const IDLE_MESSAGE = 'Агент сейчас не работает, отправь обычную реплику';
+
 /** Сбой связи с API: адаптер кладёт его в _meta и обновлений, и ответа на реплику. */
 const sessionFailure = ({ _meta }) => _meta?.jetbrains?.air?.sessionFailure;
+
+/** Сбой, после которого помогает новый процесс с той же сессией. Без входа в Claude он не поможет. */
+const isBreak = (error) => error instanceof ConnectionLost || (error instanceof AcpError && error.code !== AUTH_REQUIRED);
 
 const textBlocks = (text) => [{ type: 'text', text }];
 

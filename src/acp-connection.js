@@ -65,7 +65,7 @@ export class AcpConnection extends EventEmitter {
     this.#child.stdin.end();
     const timers = [
       setTimeout(() => this.#child.kill('SIGTERM'), graceMs),
-      setTimeout(() => this.#child.kill('SIGKILL'), graceMs * 2),
+      setTimeout(() => this.#child.kill('SIGKILL'), graceMs + 5000),
     ];
     await this.#exited;
     timers.forEach(clearTimeout);
