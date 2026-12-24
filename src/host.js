@@ -312,6 +312,11 @@ export class Host {
   }
 
   /** id: общий каталог git, одинаковый у всех worktree проекта. */
+  /** Полный путь репозитория, в котором помощнику можно работать. */
+  async folder(repo) {
+    return (await this.#repo(repo)).folder;
+  }
+
   async #repo(repo) {
     const wanted = path.resolve(repo.replace(/^~(?=\/|$)/, os.homedir()));
     if (!fs.statSync(wanted, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`Нет папки ${wanted}`);

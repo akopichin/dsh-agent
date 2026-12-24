@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 
 const OUTPUT_LIMIT = 5_000_000;
 const QUIET = {
-  GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat', PAGER: 'cat', GIT_EDITOR: 'true', GH_PROMPT_DISABLED: '1', NO_COLOR: '1',
+  GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat', PAGER: 'cat', GIT_EDITOR: 'true', GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1', NO_COLOR: '1',
 };
 
 /** Запускает программу без оболочки. Возвращает { code, output }, code: null, если не уложилась во время или не запустилась. */

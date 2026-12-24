@@ -78,7 +78,7 @@ function setup(t, root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tasks-')), s
     store, sessions, root, mainSession: () => 'главный', show: async (...args) => { shown.push(args); }, host, retryDelayMs: 2,
     openChannel: ({ id }) => { const channel = new FakeChannel(); channel.id = id; channels.push(channel); return channel; },
   });
-  const tools = (role) => Object.fromEntries(toolsFor(role, tasks).map((tool) => [tool.name, tool]));
+  const tools = (role) => Object.fromEntries(toolsFor(role, { tasks }).map((tool) => [tool.name, tool]));
   const [main, leader] = [tools('main'), tools('leader')];
   let open = true;
   const close = async () => { if (open) { open = false; await tasks.close(); store.close(); } };
@@ -328,7 +328,7 @@ test('команда на Mac: ведущий ждёт её, итог сверя
 
   const calls = [];
   const host = { run: (...args) => calls.push(args), propose: (...args) => calls.push(args) };
-  const find = (role, name) => toolsFor(role, { byId: (id) => ({ id }) }, host).find((tool) => tool.name === name);
+  const find = (role, name) => toolsFor(role, { tasks: { byId: (id) => ({ id }) }, host }).find((tool) => tool.name === name);
   await find('main', 'agree').execute({ task: '', repo: '/r', actions: 'push_branch, tag' }, {});
   await find('main', 'agree').execute({ task: 'a', repo: '/r', actions: 'merge' }, {});
   assert.deepEqual(calls, [[null, '/r', ['push_branch', 'tag']], [{ id: 'a' }, '/r', ['merge']]]);

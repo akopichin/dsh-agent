@@ -18,6 +18,10 @@ const SCHEMA = `
     id TEXT PRIMARY KEY, task TEXT REFERENCES tasks(id), repo TEXT NOT NULL, actions TEXT NOT NULL, command TEXT,
     question TEXT NOT NULL, state TEXT NOT NULL, message INTEGER
   );
+  CREATE TABLE IF NOT EXISTS watches (
+    id TEXT PRIMARY KEY, task TEXT NOT NULL REFERENCES tasks(id), kind TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'active', data TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS reports (task TEXT PRIMARY KEY REFERENCES tasks(id), every_ms INTEGER NOT NULL, next_at INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS flags (name TEXT PRIMARY KEY);
 `;
 
@@ -76,6 +80,7 @@ export class Store {
   setStatus(id, status) {
     this.#run('UPDATE tasks SET status = ? WHERE id = ?', status, id);
     if (status !== 'active') this.#run("DELETE FROM events WHERE task = ? AND target = 'leader' AND state = 'new'", id);
+    if (status !== 'active') this.#run('DELETE FROM reports WHERE task = ?', id);
   }
 
   setWaitsOwner(id, waits) {
@@ -171,6 +176,44 @@ export class Store {
     ) !== undefined;
   }
 
+  /** Наблюдение за раном afm (run) или проверками коммита (ci). Поля data описаны в Watcher. */
+  addWatch(task, kind, data) {
+    const id = randomUUID().slice(0, 8);
+    this.#run('INSERT INTO watches (id, task, kind, data) VALUES (?, ?, ?, ?)', id, task, kind, JSON.stringify(data));
+    return this.watch(id);
+  }
+
+  watch(id) {
+    return this.#watch(this.#get('SELECT * FROM watches WHERE id = ?', id));
+  }
+
+  /** Только действующие. */
+  watches() {
+    return this.#all("SELECT * FROM watches WHERE state = 'active' ORDER BY rowid").map((row) => this.#watch(row));
+  }
+
+  updateWatch(id, change) {
+    this.#run('UPDATE watches SET data = ? WHERE id = ?', JSON.stringify({ ...this.watch(id).data, ...change }), id);
+  }
+
+  closeWatch(id) {
+    this.#run("UPDATE watches SET state = 'closed' WHERE id = ?", id);
+  }
+
+  /** everyMs: 0 убирает отчёт. */
+  setReport(task, everyMs, nextAt) {
+    if (everyMs === 0) this.#run('DELETE FROM reports WHERE task = ?', task);
+    else this.#run('INSERT OR REPLACE INTO reports (task, every_ms, next_at) VALUES (?, ?, ?)', task, everyMs, nextAt);
+  }
+
+  dueReports(now) {
+    return this.#all('SELECT * FROM reports WHERE next_at <= ?', now);
+  }
+
+  delayReport(task, nextAt) {
+    this.#run('UPDATE reports SET next_at = ? WHERE task = ?', nextAt, task);
+  }
+
   get paused() {
     return this.#get("SELECT name FROM flags WHERE name = 'paused'") !== undefined;
   }
@@ -186,6 +229,8 @@ export class Store {
   #grant(row) { return row && { ...row, actions: JSON.parse(row.actions) }; }
 
   #command(row) { return row && { ...row, plan: JSON.parse(row.plan) }; }
+
+  #watch(row) { return row && { ...row, data: JSON.parse(row.data) }; }
 
   #run(sql, ...values) { this.#db.prepare(sql).run(...values); }
 

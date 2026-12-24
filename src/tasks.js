@@ -20,6 +20,9 @@ const LEADER_FAILURES = {
 // Без команд на Mac.
 const NO_HOST = { busy: () => false, taskEnded() {}, async remember() {}, otherChanges: async () => '' };
 
+// Без слежения за ранами.
+const NO_WATCHER = { busy: () => false, lines: () => [], taskEnded() {} };
+
 /** Задачи: у каждой свой ведущий (сессия DSH) и свой clodik (канал ACP). */
 export class Tasks {
   #store;
@@ -29,6 +32,7 @@ export class Tasks {
   #openChannel;
   #show;
   #host;
+  #watcher;
   #log;
   #retryDelayMs;
   #stop = new AbortController();
@@ -40,7 +44,7 @@ export class Tasks {
   #leftInMain;
 
   /** mainSession() возвращает id сессии главного, openChannel({ id, cwd }) создаёт канал до clodik, show(sessionId, папка) добавляет разговор в список Desktop. */
-  constructor({ store, sessions, mainSession, root, openChannel, show = async () => {}, host = NO_HOST, log = () => {}, retryDelayMs = 5000 }) {
+  constructor({ store, sessions, mainSession, root, openChannel, show = async () => {}, host = NO_HOST, watcher = NO_WATCHER, log = () => {}, retryDelayMs = 5000 }) {
     this.#store = store;
     this.#sessions = sessions;
     this.#mainSession = mainSession;
@@ -48,6 +52,7 @@ export class Tasks {
     this.#openChannel = openChannel;
     this.#show = show;
     this.#host = host;
+    this.#watcher = watcher;
     this.#log = log;
     this.#retryDelayMs = retryDelayMs;
     this.#leftInMain = store.sentToMain();
@@ -99,7 +104,12 @@ export class Tasks {
 
   /** Последние задачи с прогрессом. Ведущих не будит. */
   list() {
-    return this.#store.recentTasks().map((task) => ({ ...task, progress: this.#read(task, 'progress.md') }));
+    return this.#store.recentTasks().map((task) => this.withProgress(task));
+  }
+
+  /** Строки о ранах и CI пишет код, остальное ведущий. */
+  withProgress(task) {
+    return { ...task, progress: [...this.#watcher.lines(task.id), this.#read(task, 'progress.md')].filter(Boolean).join('\n') };
   }
 
   /** Активная задача этого ведущего. */
@@ -113,14 +123,19 @@ export class Tasks {
     this.#notify(task, 'leader', `[от главного]\n\n${text}`);
   }
 
+  /** Возвращает строки о ранах, которые остались идти сами по себе. */
   stop(id) {
     const task = this.#active(this.#store.task(id));
+    const left = this.#watcher.lines(id);
     if (task.leader) this.#sessions.cancel({ sessionId: task.leader });
     this.#end(task, 'stopped');
+    return left;
   }
 
   async finish(task, { ok, result }) {
     if (ok && this.#host.busy(task.id)) throw new Error('Команда на Mac ещё выполняется или ждёт ответа владельца. Дождись её итога');
+    const watched = this.#watcher.lines(task.id);
+    if (ok && watched.length > 0) throw new Error(`Ещё идёт: ${watched.join('; ')}. Дождись конца или вызови run_stop`);
     const changes = await this.#host.otherChanges(task);
     // Пока шла сверка, задачу могли остановить.
     this.#active(this.#store.task(task.id));
@@ -237,6 +252,7 @@ export class Tasks {
   #end(task, status) {
     this.#store.setStatus(task.id, status);
     this.#host.taskEnded(task.id);
+    this.#watcher.taskEnded(task.id);
     const worker = this.#workers.get(task.id);
     this.#workers.delete(task.id);
     worker?.watch.abort();
@@ -340,11 +356,11 @@ export class Tasks {
       return;
     }
     const { status, waits_owner: waitsOwner } = this.#store.task(task.id);
-    const waiting = worker.channel.busy || this.#host.busy(task.id) || waitsOwner || this.paused || this.#store.leaderHasUnseen(task.id);
+    const waiting = worker.channel.busy || this.#host.busy(task.id) || this.#watcher.busy(task.id) || waitsOwner || this.paused || this.#store.leaderHasUnseen(task.id);
     if (reason.kind !== 'completed' || status !== 'active') return;
     worker.silent = waiting ? 0 : worker.silent + 1;
     if (worker.silent === 1) {
-      this.#notify(task, 'leader', 'Ты закончил ответ, но clodik сейчас не работает и вопроса владельцу нет. Сделай следующий шаг: clodik_send, host_run, ask_owner или task_finish. Если ждёшь фоновую команду clodik, запиши это в progress.');
+      this.#notify(task, 'leader', 'Ты закончил ответ, но clodik сейчас не работает и вопроса владельцу нет. Сделай следующий шаг: clodik_send, host_run, run_decide, ask_owner или task_finish. Если ждёшь фоновую команду clodik, запиши это в progress.');
     } else if (worker.silent === 2) {
       this.#notify(task, 'main', `⚠️ Задача «${task.title}» (${task.id}) может стоять: ведущий ничего не поручил и не спросил.\n\n${this.#read(task, 'progress.md')}`);
     }

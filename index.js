@@ -2,22 +2,28 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { AfmServe } from './src/afm-serve.js';
 import { ChatBridge, EMPTY_CHAT } from './src/chat-bridge.js';
 import { ClodikChannel } from './src/clodik-channel.js';
 import { fixImageLimit } from './src/image-limit.js';
 import { desktopApi } from './src/desktop-api.js';
 import { Host } from './src/host.js';
+import { execute } from './src/host-process.js';
 import { readJson, writeJson } from './src/json-file.js';
+import { Reports } from './src/reports.js';
 import { transcribe } from './src/speech.js';
 import { Store } from './src/store.js';
 import { Tasks } from './src/tasks.js';
 import { Telegram } from './src/telegram.js';
-import { describe } from './src/tools.js';
+import { describe, describeTask } from './src/tools.js';
+import { Watcher } from './src/watcher.js';
 
 export const name = 'dsh-agent';
 export const inject = ['sessionController', 'workspaceRegistry', 'attachments', 'webServer'];
 
 const HELLO = '👋 Помощник подключён. Поздоровайся с владельцем одной строкой.';
+
+const COMMAND_TIMEOUT_MS = 60_000;
 
 const readSecret = (file) => fs.readFileSync(file, 'utf8').trim();
 
@@ -40,6 +46,7 @@ function start(ctx, root, config, log) {
     chatIdFile = path.join(secrets, 'dsh-agent-chatid'),
     apiBase,
     clodik,
+    serveFile = path.join(os.homedir(), '.afm/serve/host.json'),
   } = config;
   const stop = new AbortController();
   const stateFile = path.join(root, 'chat.json');
@@ -66,6 +73,15 @@ function start(ctx, root, config, log) {
     taskFolder: ({ id }) => path.join(root, 'tasks', id),
     log,
   });
+  const watcher = new Watcher({
+    store,
+    serve: new AfmServe({ hostFile: serveFile, signal: stop.signal }),
+    run: (argv, folder) => execute(argv, { cwd: folder, timeoutMs: COMMAND_TIMEOUT_MS, signal: stop.signal }),
+    folder: (repo) => host.folder(repo),
+    notifyLeader: (task, text) => tasks.notifyLeader(task, text),
+    log,
+  });
+  const reports = new Reports({ store, telegram, describe: (task) => describeTask(tasks.withProgress(task)), log });
   const tasks = new Tasks({
     store,
     sessions: ctx.sessionController,
@@ -73,6 +89,7 @@ function start(ctx, root, config, log) {
     root,
     show,
     host,
+    watcher,
     openChannel: ({ id, cwd: folder }) => new ClodikChannel({ id, cwd: folder, root: path.join(root, 'workers'), command: clodik }),
     log,
   });
@@ -97,17 +114,18 @@ function start(ctx, root, config, log) {
   });
   ctx.effect(() => async () => {
     stop.abort();
-    await Promise.all([tasks.close(), host.close()]);
+    await Promise.all([tasks.close(), host.close(), watcher.close(), reports.close()]);
     store.close();
   });
   ctx.effect(() => fixImageLimit(ctx.attachments));
   ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/dsh-agent/api', handler: desktopApi(host) }));
-  ctx.provide('dshAgentTasks', tasks);
-  ctx.provide('dshAgentHost', host);
+  ctx.provide('dshAgent', { tasks, host, watcher, reports });
   // Впереди Desktop: он забирает запрос себе и дальше не передаёт.
   ctx.on('approval/request', (request, next) => bridge.approve(request, next), { prepend: true });
   ctx.on('user-questions/request', (request, next) => bridge.answer(request, next), { prepend: true });
   host.start();
   tasks.start();
+  watcher.start();
+  reports.start();
   bridge.run(stop.signal).catch((error) => log(`чат остановился: ${error.message}`));
 }
