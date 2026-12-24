@@ -243,6 +243,9 @@ test('замолчавшего ведущего плагин сначала сп
   const finish = () => env.sessions.end('ведущий1', { kind: 'completed' });
   await env.leader('clodik_send', { text: 'раз' });
   finish();
+  // Ведущий закончил ответ, пока clodik работает: это обычное ожидание.
+  await new Promise((resolve) => { setTimeout(resolve, 20); });
+  assert.equal(env.sessions.to('ведущий1').length, 1);
   env.channels[0].answer('готово');
   await wait(() => env.sessions.to('ведущий1').length === 2);
   finish();

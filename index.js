@@ -15,20 +15,29 @@ export const inject = ['sessionController'];
 
 const readSecret = (file) => fs.readFileSync(file, 'utf8').trim();
 
-export function apply(ctx, config = {}) {
+/** Ошибка здесь не дала бы открыться всему DSH, поэтому плагин пишет её в журнал и остаётся выключенным. */
+export function apply(ctx, { root = path.join(os.homedir(), '.dsh-agent'), ...config } = {}) {
+  fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+  const log = (text) => fs.appendFileSync(path.join(root, 'plugin.log'), `${new Date().toISOString()} ${text}\n`);
+  try {
+    start(ctx, root, config, log);
+  } catch (error) {
+    log(`плагин не запустился: ${error.message}`);
+  }
+}
+
+function start(ctx, root, config, log) {
   const secrets = path.join(os.homedir(), '.afm/secrets');
   const {
-    root = path.join(os.homedir(), '.dsh-agent'),
     cwd = path.join(os.homedir(), 'work'),
     tokenFile = path.join(secrets, 'dsh-agent-bot'),
     chatIdFile = path.join(secrets, 'dsh-agent-chatid'),
     apiBase,
     clodik,
   } = config;
-  fs.mkdirSync(root, { recursive: true, mode: 0o700 });
   const stateFile = path.join(root, 'chat.json');
-  const log = (text) => fs.appendFileSync(path.join(root, 'plugin.log'), `${new Date().toISOString()} ${text}\n`);
 
+  const telegram = new Telegram({ token: readSecret(tokenFile), chatId: readSecret(chatIdFile), apiBase });
   const store = new Store(path.join(root, 'state.db'));
   const tasks = new Tasks({
     store,
@@ -45,7 +54,7 @@ export function apply(ctx, config = {}) {
   };
   const bridge = new ChatBridge({
     sessions: ctx.sessionController,
-    telegram: new Telegram({ token: readSecret(tokenFile), chatId: readSecret(chatIdFile), apiBase }),
+    telegram,
     state: readJson(stateFile, EMPTY_CHAT),
     save: (state) => writeJson(stateFile, state),
     cwd,

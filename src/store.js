@@ -23,7 +23,9 @@ export class Store {
 
   constructor(file) {
     this.#db = new DatabaseSync(file);
-    this.#db.exec(`PRAGMA journal_mode = WAL; ${SCHEMA}`);
+    // Прежний DSH мог ещё не закрыться.
+    this.#db.exec('PRAGMA busy_timeout = 5000');
+    this.#db.exec(SCHEMA);
   }
 
   /** Задача и её первое поручение появляются вместе: сбой не оставит задачу без дела. */

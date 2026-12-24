@@ -217,7 +217,11 @@ export class Tasks {
   #deliver() {
     if (this.#delivering) return;
     this.#delivering = true;
-    this.#delivery = this.#deliverAll();
+    // Необработанная ошибка здесь уронила бы весь DSH.
+    this.#delivery = this.#deliverAll().catch((error) => {
+      this.#delivering = false;
+      this.#log(`доставка остановилась: ${error.message}`);
+    });
   }
 
   async #deliverAll() {
