@@ -105,7 +105,7 @@ function setup(t, sessions = new FakeSessions(), saved = { ...EMPTY_CHAT }, comm
   const telegram = new FakeTelegram();
   const stop = new AbortController();
   const env = { sessions, telegram, saved, stop: () => stop.abort() };
-  const bridge = new ChatBridge({ sessions, telegram, state: saved, save: (state) => { env.saved = state; }, cwd: '/w', commands, show: async (...args) => { env.shown = args; }, retryDelayMs: 1 });
+  const bridge = new ChatBridge({ sessions, telegram, state: saved, save: (state) => { env.saved = state; }, cwd: '/w', commands, show: async (...args) => { env.shown = args; }, transcribe: async (audio) => { if (`${audio}` === 'шум') throw new Error('нет программы'); return `${audio}`.trim(); }, retryDelayMs: 1 });
   env.bridge = bridge;
   env.done = bridge.run(stop.signal);
   t.after(async () => { stop.abort(); await env.done; });
@@ -139,6 +139,16 @@ test('картинка уходит в DSH вместе с подписью, с�
   ]);
   assert.match(telegram.sent[0], /файл слишком большой/);
   assert.match(telegram.sent[1], /картинки/);
+});
+
+test('голосовое становится репликой, распознанный текст виден', async (t) => {
+  const { sessions, telegram } = setup(t);
+  telegram.attach(1, { voice: { file_id: 'сделай отчёт' } });
+  telegram.attach(2, { voice: { file_id: ' ' } });
+  telegram.attach(3, { voice: { file_id: 'шум' } });
+  await wait(() => telegram.sent.length >= 3);
+  assert.deepEqual(sessions.log.filter(({ type }) => type === 'user/message').map(({ data }) => data.content), [[{ type: 'text', text: 'сделай отчёт' }]]);
+  assert.deepEqual(telegram.sent, ['🎤 сделай отчёт', 'В голосовом не слышно речи.', 'Не смог разобрать голосовое: нет программы']);
 });
 
 test('разговор из Desktop виден в Telegram, служебный контекст нет', async (t) => {

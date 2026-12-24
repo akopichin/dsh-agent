@@ -39,6 +39,7 @@
     "bin",
     "cordis.patch.yml",
     "install.sh",
-    "README.md"
+    "README.md",
+    "install-voice.sh"
   ]
 }

@@ -31,6 +31,7 @@ export class ChatBridge {
   #commands;
   #tasks;
   #show;
+  #transcribe;
   #log;
   #retryDelayMs;
   #questions;
@@ -41,10 +42,11 @@ export class ChatBridge {
   /**
    * state: содержимое EMPTY_CHAT, save(state) записывает его на диск.
    * show(sessionId, папка) добавляет разговор в список Desktop, повтор безвреден.
+   * transcribe(звук, signal) возвращает текст голосового.
    * tasks: получает seenByMain(id реплики) и mainReady().
    * commands: { '/имя': () => текст ответа }, работают без модели.
    */
-  constructor({ sessions, telegram, state, save, cwd, commands = {}, tasks, show = async () => {}, log = () => {}, retryDelayMs = 2000 }) {
+  constructor({ sessions, telegram, state, save, cwd, commands = {}, tasks, show = async () => {}, transcribe, log = () => {}, retryDelayMs = 2000 }) {
     this.#sessions = sessions;
     this.#telegram = telegram;
     this.#questions = new OwnerQuestions(telegram);
@@ -54,6 +56,7 @@ export class ChatBridge {
     this.#commands = commands;
     this.#tasks = tasks;
     this.#show = show;
+    this.#transcribe = transcribe;
     this.#log = log;
     this.#retryDelayMs = retryDelayMs;
   }
@@ -131,7 +134,9 @@ export class ChatBridge {
     const { text } = message;
     const image = imageOf(message);
     if (image) return this.#receiveImage(updateId, message, image, signal);
-    if (text === undefined) return this.#telegram.send('Понимаю текст и картинки (JPEG, PNG, WebP, GIF).', signal);
+    const sound = message.voice ?? message.audio;
+    if (sound) return this.#receiveVoice(updateId, message, sound.file_id, signal);
+    if (text === undefined) return this.#telegram.send('Понимаю текст, голосовые и картинки (JPEG, PNG, WebP, GIF).', signal);
     if (text === '/start') return this.#telegram.send('На связи. Пиши сюда или в DSH Desktop, это один разговор.', signal);
     if (text === '/status') return this.#telegram.send(this.#status(), signal);
     if (Object.hasOwn(this.#commands, text)) return this.#telegram.send(this.#commands[text](), signal);
@@ -153,6 +158,24 @@ export class ChatBridge {
     const content = [{ type: 'image', mediaType, data: data.toString('base64') }];
     if (caption) content.push({ type: 'text', text: caption });
     return this.#prompt(`tg-${updateId}-${messageId}`, content, signal);
+  }
+
+  /** Распознанный текст показывается владельцу: ошибку распознавания должно быть видно. */
+  async #receiveVoice(updateId, message, fileId, signal) {
+    let text;
+    this.#telegram.typing();
+    try {
+      text = await this.#transcribe(await this.#telegram.download(fileId, signal), signal);
+    } catch (error) {
+      signal.throwIfAborted();
+      return this.#telegram.send(`Не смог разобрать голосовое: ${error.message}`, signal);
+    }
+    if (text === '') return this.#telegram.send('В голосовом не слышно речи.', signal);
+    await this.#telegram.send(`🎤 ${text}`, signal, { plain: true });
+    if (this.#questions.takeText({ ...message, text })) return this.#telegram.react(message.message_id);
+    const content = [{ type: 'text', text }];
+    if (message.caption) content.push({ type: 'text', text: message.caption });
+    return this.#prompt(`tg-${updateId}-${message.message_id}`, content, signal);
   }
 
   #status() {

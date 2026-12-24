@@ -6,6 +6,7 @@ import { ChatBridge, EMPTY_CHAT } from './src/chat-bridge.js';
 import { ClodikChannel } from './src/clodik-channel.js';
 import { fixImageLimit } from './src/image-limit.js';
 import { readJson, writeJson } from './src/json-file.js';
+import { transcribe } from './src/speech.js';
 import { Store } from './src/store.js';
 import { Tasks } from './src/tasks.js';
 import { Telegram } from './src/telegram.js';
@@ -78,6 +79,7 @@ function start(ctx, root, config, log) {
     commands,
     tasks,
     show: showMain,
+    transcribe: (audio, signal) => transcribe(audio, { model: path.join(root, 'whisper.bin'), signal }),
     log,
   });
   ctx.effect(() => async () => {
