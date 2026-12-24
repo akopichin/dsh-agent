@@ -47,3 +47,9 @@ test('адрес для push заблокирован, для fetch прежни
     git('remote', 'remove', 'origin');
   }
 });
+
+test('у каждого агента свой контейнер, чужие не трогаются', (t) => {
+  const calls = ['dsh-agent-a', 'dsh-agent-b'].map((name) => runShim(t, ['run', 'image'], name));
+  assert.deepEqual(calls.map(([rm]) => rm), ['rm -f dsh-agent-a', 'rm -f dsh-agent-b']);
+  assert.deepEqual(calls.map(([, run]) => run.match(/--name (\S+)/)[1]), ['dsh-agent-a', 'dsh-agent-b']);
+});

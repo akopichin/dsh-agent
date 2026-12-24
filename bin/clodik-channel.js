@@ -15,6 +15,7 @@ if (!values.id) {
 
 const channel = new ClodikChannel({ id: values.id, cwd: values.cwd, command: values.command?.split(' ') });
 channel.on('restart', (attempt) => console.log(`[обрыв, поднимаю заново, попытка ${attempt}]`));
+channel.on('waiting', (reason) => console.log(`[нет ответа от Claude, жду: ${reason}]`));
 channel.on('update', (update) => {
   if (update.sessionUpdate === 'tool_call') console.log(`[${update.title}]`);
 });
@@ -34,7 +35,10 @@ input.on('line', (line) => {
   if (text === '/exit') input.close();
   else if (text === '/stop') channel.interrupt();
   else if (text && channel.busy) show(channel.steer(text).then(() => console.log('[дописано на ходу]')));
-  else if (text) show(channel.ask(text));
+  else if (text) {
+    console.log('[работаю]');
+    show(channel.ask(text));
+  }
 });
 input.on('close', async () => {
   await channel.close();

@@ -46,6 +46,17 @@ async function prompt(id, { sessionId, prompt: blocks }) {
     say(sessionId, answer.outcome.optionId);
     return done();
   }
+  if (text.startsWith('сеть')) {
+    const failure = (severity, title, actions) => ({ jetbrains: { air: { version: 1, sessionFailure: { severity, title, actions } } } });
+    send({ method: 'session/update',
+      params: { sessionId, update: { sessionUpdate: 'session_info_update', _meta: failure('warning', 'Reconnecting, attempt 1 of 10.', []) } } });
+    return send({ id, result: { stopReason: 'end_turn', _meta: failure('error', 'API Error: нет сети', ['retry']) } });
+  }
+  if (text.startsWith('лимит')) {
+    return send({ id,
+      result: { stopReason: 'end_turn',
+        _meta: { jetbrains: { air: { version: 1, sessionFailure: { severity: 'error', title: 'лимит исчерпан', actions: [] } } } } } });
+  }
   if (text.startsWith('инструмент')) {
     say(sessionId, 'смотрю');
     send({ method: 'session/update', params: { sessionId, update: { sessionUpdate: 'tool_call', title: 'ls' } } });
@@ -57,6 +68,7 @@ async function prompt(id, { sessionId, prompt: blocks }) {
       steered = (extra) => resolve({ text: extra, stopReason: 'end_turn' });
       cancelled = () => resolve({ text: '', stopReason: 'cancelled' });
     });
+    if (outcome.text === 'упади') process.kill(process.pid, 'SIGKILL');
     if (outcome.text) say(sessionId, `учёл: ${outcome.text}`);
     return done(outcome.stopReason);
   }

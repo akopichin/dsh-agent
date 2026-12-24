@@ -20,9 +20,9 @@ function setup(t) {
     fs.rmSync(base, { recursive: true, force: true });
   });
   return {
-    open: () => {
+    open: (options = {}) => {
       const channel = new ClodikChannel({
-        id: 'w1', cwd: base, root, command: [process.execPath, agent], env: { ...process.env, FAKE_STORE: store }, restartDelayMs: 5,
+        id: 'w1', cwd: base, root, command: [process.execPath, agent], env: { ...process.env, FAKE_STORE: store }, restartDelayMs: 5, outageDelayMs: 5, ...options,
       });
       channels.push(channel);
       return channel;
@@ -159,4 +159,48 @@ test('после отказа при подключении следующая �
 
 test('слова до и после инструмента не слипаются', async (t) => {
   assert.equal((await setup(t).open().ask('инструмент')).text, 'смотрю\n\nготово');
+});
+
+test('пока нет сети, канал сообщает об этом и сам возвращается к реплике', async (t) => {
+  const env = setup(t);
+  const channel = env.open();
+  const reports = [];
+  channel.on('waiting', (reason) => reports.push(reason));
+  assert.equal((await channel.ask('сеть')).text, 'реплик: 2, режим: bypassPermissions');
+  assert.deepEqual(reports, ['Reconnecting, attempt 1 of 10.', 'API Error: нет сети']);
+  assert.deepEqual(env.session(channel.sessionId).prompts, ['сеть', recovery('сеть')]);
+  assert.equal(env.starts().length, 1);
+});
+
+test('отказ, который повтором не лечится, становится ошибкой', async (t) => {
+  await assert.rejects(setup(t).open().ask('лимит'), /лимит исчерпан/);
+});
+
+test('дописанное на ходу не теряется при обрыве', async (t) => {
+  const env = setup(t);
+  const channel = env.open();
+  const answer = channel.ask('жди');
+  await until(() => channel.sessionId && env.session(channel.sessionId).prompts.length === 1);
+  await channel.steer('упади').catch(() => {});
+  await answer;
+  assert.equal(env.session(channel.sessionId).prompts[1], recovery('жди\n\nупади'));
+});
+
+test('во время ожидания сети реплику можно дополнить и прервать', async (t) => {
+  const env = setup(t);
+  const channel = env.open({ outageDelayMs: 60_000 });
+  let answer = channel.ask('сеть');
+  await until(() => channel.waiting);
+  await channel.steer('и проверь');
+  assert.equal(env.state().pendingTurn, 'сеть\n\nи проверь');
+  channel.interrupt();
+  assert.equal((await answer).stopReason, 'cancelled');
+  assert.equal(env.state().pendingTurn, null);
+
+  answer = channel.ask('сеть');
+  await until(() => channel.waiting);
+  const closed = assert.rejects(answer, /Канал закрыт/);
+  await channel.close();
+  await closed;
+  assert.equal(env.state().pendingTurn, 'сеть');
 });
