@@ -47,6 +47,7 @@ function start(ctx, root, config, log) {
     apiBase,
     clodik,
     serveFile = path.join(os.homedir(), '.afm/serve/host.json'),
+    pollMs,
   } = config;
   const stop = new AbortController();
   const stateFile = path.join(root, 'chat.json');
@@ -80,6 +81,7 @@ function start(ctx, root, config, log) {
     folder: (repo) => host.folder(repo),
     notifyLeader: (task, text) => tasks.notifyLeader(task, text),
     log,
+    pollMs,
   });
   const reports = new Reports({ store, telegram, describe: (task) => describeTask(tasks.withProgress(task)), log });
   const tasks = new Tasks({

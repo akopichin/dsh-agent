@@ -30,11 +30,12 @@ export class Watcher {
   #notifyLeader;
   #log;
   #now;
+  #pollMs;
   #timer = null;
   #ticking = null;
 
   /** run(argv, папка) выполняет git и gh, возвращает { code, output }. folder(repo) проверяет папку и отдаёт полный путь. */
-  constructor({ store, serve, run, folder, notifyLeader, log = () => {}, now = Date.now }) {
+  constructor({ store, serve, run, folder, notifyLeader, log = () => {}, now = Date.now, pollMs = POLL_MS }) {
     this.#store = store;
     this.#serve = serve;
     this.#run = run;
@@ -42,11 +43,12 @@ export class Watcher {
     this.#notifyLeader = notifyLeader;
     this.#log = log;
     this.#now = now;
+    this.#pollMs = pollMs;
   }
 
   start() {
     const tick = () => this.tick().catch((error) => this.#log(`слежение: ${error.message}`));
-    this.#timer = setInterval(tick, POLL_MS);
+    this.#timer = setInterval(tick, this.#pollMs);
     tick();
   }
 
