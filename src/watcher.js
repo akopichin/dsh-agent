@@ -148,7 +148,7 @@ export class Watcher {
     const watch = this.#of(task.id).find((own) => own.id === id);
     if (!watch) throw new Error(`Наблюдения ${id} у этой задачи нет`);
     this.#store.closeWatch(id);
-    return watch.data.start ? 'Больше не слежу. Если ран уже запустился, он продолжает идти.' : 'Больше не слежу.';
+    return watch.data.start ? 'Больше не слежу. Если ран уже запустился, он продолжает идти, и остановить его теперь может только владелец.' : 'Больше не слежу.';
   }
 
   async watchCi(task, { repo, commit }) {
@@ -213,21 +213,28 @@ export class Watcher {
       return;
     }
     const row = (await rows).find(({ instance_id: instance }) => instance === data.instance);
+    if (row?.outcome === 'launch_failed' || row?.launch?.state === 'failed') {
+      const { error = 'Причину afm не назвал', launch_id: launch } = row.launch ?? {};
+      this.#end(id, `[ран ${ENDS.launch_failed}]\n\n${data.line}\n\n${error}\n\nЖурнал запуска: ~/.afm/serve/logs/${launch}.log`);
+      return;
+    }
+    // Продолженный ран ещё не поднялся, а в его папке лежит прежний итог.
+    if (['accepted', 'starting'].includes(row?.launch?.state)) return;
     const alive = ALIVE.includes(row?.liveness);
     // У процесса с repeat каждый круг это новый ран.
     const run = row?.run_id ?? data.run;
-    const folder = folderOf(row) ?? data.folder;
+    const nextRound = run !== data.run;
+    // У вышедшего процесса afm папку не называет, круги лежат рядом.
+    const folder = folderOf(row) ?? (data.folder && path.join(path.dirname(data.folder), run));
     const outcome = row?.outcome ?? (alive ? null : outcomeIn(folder));
-    const endedAt = outcome ? data.endedAt ?? this.#now() : null;
-    this.#store.updateWatch(id, { run, folder, endedAt, ...(run !== data.run && { shown: [] }) });
+    const endedAt = outcome ? (!nextRound && data.endedAt) || this.#now() : null;
+    this.#store.updateWatch(id, { run, folder, endedAt, ...(nextRound && { shown: [] }) });
     if (outcome && (!alive || this.#now() - endedAt >= PROCESS_EXIT_MS)) {
       this.#end(id, `[ран ${ENDS[outcome] ?? outcome}]\n\n${run}${filesIn(folder)}`);
-    } else if (row?.launch?.state === 'failed') {
-      this.#end(id, `[ран ${ENDS.launch_failed}]\n\n${data.line}\n\n${row.launch.error ?? 'Причину afm не назвал'}\n\nЖурнал запуска: ~/.afm/serve/logs/${row.launch.launch_id}.log`);
-    } else if (alive && !outcome && run) {
-      this.#showStatus(id, folder, await this.#serve.tool('afm_run_status', { run_id: run }));
-    } else if (!alive && !['accepted', 'starting'].includes(row?.launch?.state)) {
+    } else if (!alive) {
       throw new Error('Процесс рана не отвечает, а итога в его папке нет');
+    } else if (!outcome) {
+      this.#showStatus(id, folder, await this.#serve.tool('afm_run_status', { run_id: run }));
     }
   }
 

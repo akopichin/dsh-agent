@@ -419,7 +419,7 @@ test('реплай на вопрос по задаче уходит в неё, �
   assert.deepEqual(env.answered, ['0a1b2c3d', start.text, ' Б, *позже* ']);
   telegram.attach(2, { voice: { file_id: 'голосом' }, reply_to_message: end });
   await wait(() => telegram.sent.length === 3);
-  assert.deepEqual(env.answered, ['0a1b2c3d', end.text, 'голосом']);
+  assert.deepEqual(env.answered, ['0a1b2c3d', 'хвост длинного вопроса', 'голосом']);
   telegram.attach(3, { text: 'поздно', reply_to_message: start });
   await wait(() => telegram.sent.length === 4);
   assert.match(telegram.sent[3], /Не передал: Такой активной задачи нет/);

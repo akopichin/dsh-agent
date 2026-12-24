@@ -355,7 +355,7 @@ test('неудачный запуск называет причину, лими�
   serve.pending = [{ id: 'b:quota', type: 'quota', stage_id: 'b', allowed_actions: [] }];
   await watcher.tick();
   assert.equal(told.length, 0);
-  serve.row = { instance_id: 'i1', launch: { state: 'failed', launch_id: 'l1', error: 'exit 2' } };
+  serve.row = { instance_id: 'i1', outcome: 'launch_failed', launch: { state: 'failed', launch_id: 'l1', error: 'exit 2' } };
   await watcher.tick();
   assert.match(last(), /не запустился[^]*exit 2[^]*l1\.log/);
   store.setStatus(task.id, 'stopped');
@@ -386,4 +386,33 @@ test('отказ Telegram по одному отчёту не держит др�
   now = 2 * MINUTE;
   await reports.tick();
   assert.deepEqual(sent, ['📊 вторая']);
+});
+
+test('repeat с короткими кругами: паузы разных кругов не складываются в конец', async (t) => {
+  const env = setup(t);
+  await env.watcher.startRun(env.task, RUN);
+  for (const run of ['r1', 'r2', 'r3', 'r4']) {
+    env.serve.row = { ...env.serve.row, run_id: run, outcome: 'finished' };
+    await env.watcher.tick();
+    env.now += 2 * MINUTE;
+  }
+  assert.equal(env.told.length, 0);
+  env.serve.row = { run_id: 'r5', instance_id: 'i1', outcome: 'finished', launch: { state: 'exited' } };
+  await env.watcher.tick();
+  assert.match(env.last(), /r5\n\nФайлы: \/p\/\.afm\/runs\/r5$/);
+});
+
+test('прежний итог продолженного рана не мешает, пока процесс поднимается', async (t) => {
+  const { watcher, serve, task, told } = setup(t);
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'run-'));
+  t.after(() => fs.rmSync(root, { recursive: true }));
+  fs.mkdirSync(path.join(root, '.afm/runs/r1'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.afm/runs/r1/state.json'), '{"run_status":"interrupted"}');
+  await watcher.startRun(task, RUN);
+  serve.row = { ...serve.row, project_root: root, liveness: 'unreachable', launch: { state: 'starting' } };
+  await watcher.tick();
+  assert.equal(told.length, 0);
+  serve.row = { ...serve.row, liveness: 'active', launch: { state: 'ready' } };
+  await watcher.tick();
+  assert.match(watcher.lines(task.id)[0], /готово 1 из 2/);
 });

@@ -159,7 +159,7 @@ export class ChatBridge {
   async #answerTask({ reply_to_message: question }, text, signal) {
     const [, first, last] = (question?.from?.is_bot && TASK_QUESTION.exec(question.text)) || [];
     if (!first && !last) return false;
-    const result = await this.#tasks.ownerAnswer(first ?? last, question.text, text).catch((error) => `Не передал: ${error.message}`);
+    const result = await this.#tasks.ownerAnswer(first ?? last, question.text.replace(/\n*^↩️ .*$/m, ''), text).catch((error) => `Не передал: ${error.message}`);
     await this.#telegram.send(result, signal);
     return true;
   }
