@@ -2,6 +2,8 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { readJson, writeJson } from './json-file.js';
+
 const EMPTY_STATE = { sessionId: null, sessionUsed: false, pendingTurn: null, pendingSent: false };
 
 /** Папка исполнителя: состояние, журнал, последний ответ. Пишет в неё только один канал. */
@@ -15,18 +17,11 @@ export class WorkerDir {
   }
 
   readState() {
-    try {
-      return { ...EMPTY_STATE, ...JSON.parse(fs.readFileSync(this.#file('state.json'), 'utf8')) };
-    } catch (error) {
-      if (error.code === 'ENOENT') return EMPTY_STATE;
-      throw error;
-    }
+    return readJson(this.#file('state.json'), EMPTY_STATE);
   }
 
   writeState(state) {
-    const draft = this.#file('state.json.tmp');
-    fs.writeFileSync(draft, JSON.stringify(state, null, 2));
-    fs.renameSync(draft, this.#file('state.json'));
+    writeJson(this.#file('state.json'), state);
   }
 
   writeAnswer(text) {

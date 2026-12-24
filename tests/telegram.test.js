@@ -1,0 +1,77 @@
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { test } from 'node:test';
+
+import { split, toHtml } from '../src/telegram-format.js';
+import { Telegram } from '../src/telegram.js';
+
+/** Поддельный Bot API: answer(method, params) возвращает тело ответа или null, чтобы оборвать соединение. */
+async function serve(t, answer) {
+  const calls = [];
+  const server = http.createServer(async (request, response) => {
+    let body = '';
+    for await (const chunk of request) body += chunk;
+    const method = request.url.split('/').at(-1);
+    const params = JSON.parse(body);
+    calls.push({ method, params });
+    const reply = answer(method, params, calls);
+    if (reply === null) request.socket.destroy();
+    else response.end(JSON.stringify(reply));
+  });
+  await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const telegram = new Telegram({ token: 'СЕКРЕТ', chatId: '7', apiBase: `http://127.0.0.1:${server.address().port}`, retryDelayMs: 1 });
+  return { telegram, calls };
+}
+
+const ok = (result = true) => ({ ok: true, result });
+const signal = () => new AbortController().signal;
+
+test('разметка модели переводится, остальное экранируется', () => {
+  assert.equal(toHtml('# Итог\n**да** `a<b` [сайт](https://x.y) 1 < 2'),
+    '<b>Итог</b>\n<b>да</b> <code>a&lt;b</code> <a href="https://x.y">сайт</a> 1 &lt; 2');
+  assert.equal(toHtml('```sh\necho **a** <b>\n```'), '<pre>echo **a** &lt;b&gt;</pre>');
+});
+
+test('длинный текст делится по абзацам, блок кода остаётся блоком', () => {
+  assert.deepEqual(split('короткий', 100), ['короткий']);
+  assert.deepEqual(split(`${'а'.repeat(60)}\n\n${'б'.repeat(60)}`, 100), ['а'.repeat(60), 'б'.repeat(60)]);
+  const parts = split(`\`\`\`\n${'строка\n'.repeat(40)}\`\`\``, 100);
+  assert.ok(parts.length > 2);
+  for (const part of parts) assert.equal(part.split('```').length % 2, 1);
+});
+
+test('чужие сообщения не доходят, но номер обновления сдвигается', async (t) => {
+  const from = (id, text) => ({ chat: { id }, from: { id }, text, message_id: 1 });
+  const { telegram, calls } = await serve(t, (method, { offset }) => ok(offset > 5 ? [] : [
+    { update_id: 5, message: from(666, 'чужой') }, { update_id: 6, message: from(7, 'свой') }]));
+  const seen = [];
+  for await (const { id, message } of telegram.updates(0, signal())) {
+    seen.push([id, message?.text]);
+    if (seen.length === 2) break;
+  }
+  assert.deepEqual(seen, [[5, undefined], [6, 'свой']]);
+  assert.equal(calls[0].params.offset, 0);
+});
+
+test('обрыв, 429 и 502 пережидаются, сообщение уходит один раз', async (t) => {
+  const replies = [null, { ok: false, error_code: 429, description: 'мало', parameters: { retry_after: 0 } },
+    { ok: false, error_code: 502, description: 'плохо' }, ok()];
+  const { telegram, calls } = await serve(t, () => replies.shift());
+  await telegram.send('привет', signal());
+  assert.equal(calls.length, 4);
+});
+
+test('неправильная разметка не мешает тексту дойти', async (t) => {
+  const { telegram, calls } = await serve(t, (method, { parse_mode: mode }) => (mode
+    ? { ok: false, error_code: 400, description: "can't parse entities" } : ok()));
+  await telegram.send('**текст**', signal());
+  assert.equal(calls.at(-1).params.text, '**текст**');
+});
+
+test('отказ показывает причину без токена, украшения не бросают ошибок', async (t) => {
+  const { telegram } = await serve(t, () => ({ ok: false, error_code: 403, description: 'bot was blocked' }));
+  await assert.rejects(telegram.send('привет', signal()), (error) => /blocked/.test(error.message) && !/СЕКРЕТ/.test(error.stack));
+  await telegram.react(1);
+  await telegram.typing();
+});

@@ -2,7 +2,26 @@
 
 Помощник для DeepSeek Harness: ведёт задачи за владельца, говорит с ним в Desktop и Telegram, а сложную работу отдаёт Claude в контейнере. Устройство и порядок работ описаны в [дизайне](docs/superpowers/specs/2026-12-24-dsh-agent-design.md).
 
-Готова часть 1, канал до `clodik`. Нужны Node.js 20+, Docker и `clodik` в `PATH`.
+Готовы канал до `clodik` и общий чат Desktop и Telegram.
+
+## Чат в Desktop и Telegram
+
+Нужны DSH Desktop 0.3.0-rc.5+ и два файла: токен бота `~/.afm/secrets/dsh-agent-bot` и id чата `~/.afm/secrets/dsh-agent-chatid`.
+
+```sh
+./install.sh
+```
+
+Перезапусти DSH Desktop. В списке появится разговор «Помощник»: он же открыт в Telegram. На прочитанное бот ставит 👀, пока отвечает, показывает «печатает…», реплики из Desktop помечает 🖥.
+
+- `/status`: отвечает ли сейчас.
+- `/heal`: прервать текущий ответ.
+
+Модель выбирается в самом разговоре в Desktop. Состояние и журнал лежат в `~/.dsh-agent/chat.json` и `plugin.log`.
+
+## Канал до clodik
+
+Нужны Node.js 20+, Docker и `clodik` в `PATH`.
 
 ```sh
 npm test
