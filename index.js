@@ -11,7 +11,9 @@ import { Telegram } from './src/telegram.js';
 import { describe } from './src/tools.js';
 
 export const name = 'dsh-agent';
-export const inject = ['sessionController'];
+export const inject = ['sessionController', 'workspaceRegistry'];
+
+const HELLO = '👋 Помощник подключён. Поздоровайся с владельцем одной строкой.';
 
 const readSecret = (file) => fs.readFileSync(file, 'utf8').trim();
 
@@ -35,15 +37,29 @@ function start(ctx, root, config, log) {
     apiBase,
     clodik,
   } = config;
+  const stop = new AbortController();
   const stateFile = path.join(root, 'chat.json');
 
   const telegram = new Telegram({ token: readSecret(tokenFile), chatId: readSecret(chatIdFile), apiBase });
+  // Desktop показывает в списке только непустые разговоры, привязанные к проекту.
+  const show = async (sessionId, folder) => {
+    const workspace = await ctx.workspaceRegistry.create(folder);
+    if (!workspace.sessionIds.includes(sessionId)) await workspace.attachSession(sessionId);
+  };
+  const showMain = async (sessionId, folder) => {
+    await show(sessionId, folder);
+    // Повтор с тем же requestId DSH отбрасывает: приветствие приходит один раз.
+    await ctx.sessionController.prompt({
+      sessionId, requestId: `event-hello-${sessionId}`, mode: 'queue', content: [{ type: 'text', text: HELLO }],
+    }, stop.signal);
+  };
   const store = new Store(path.join(root, 'state.db'));
   const tasks = new Tasks({
     store,
     sessions: ctx.sessionController,
     mainSession: () => bridge.sessionId,
     root,
+    show,
     openChannel: ({ id, cwd: folder }) => new ClodikChannel({ id, cwd: folder, root: path.join(root, 'workers'), command: clodik }),
     log,
   });
@@ -60,9 +76,9 @@ function start(ctx, root, config, log) {
     cwd,
     commands,
     tasks,
+    show: showMain,
     log,
   });
-  const stop = new AbortController();
   ctx.effect(() => async () => {
     stop.abort();
     await tasks.close();

@@ -24,6 +24,7 @@ export class Tasks {
   #mainSession;
   #root;
   #openChannel;
+  #show;
   #log;
   #retryDelayMs;
   #stop = new AbortController();
@@ -34,13 +35,14 @@ export class Tasks {
   /** Реплики, оставшиеся в очереди главного с прошлого запуска. */
   #leftInMain;
 
-  /** mainSession() возвращает id сессии главного, openChannel({ id, cwd }) создаёт канал до clodik. */
-  constructor({ store, sessions, mainSession, root, openChannel, log = () => {}, retryDelayMs = 5000 }) {
+  /** mainSession() возвращает id сессии главного, openChannel({ id, cwd }) создаёт канал до clodik, show(sessionId, папка) добавляет разговор в список Desktop. */
+  constructor({ store, sessions, mainSession, root, openChannel, show = async () => {}, log = () => {}, retryDelayMs = 5000 }) {
     this.#store = store;
     this.#sessions = sessions;
     this.#mainSession = mainSession;
     this.#root = root;
     this.#openChannel = openChannel;
+    this.#show = show;
     this.#log = log;
     this.#retryDelayMs = retryDelayMs;
     this.#leftInMain = store.sentToMain();
@@ -271,6 +273,7 @@ export class Tasks {
     }
     if (this.#store.task(task.id).status !== 'active') return leader;
     const worker = this.#worker(task);
+    if (!worker.watching) this.#show(leader, task.cwd).catch((error) => this.#log(`разговор ${task.id} не виден в Desktop: ${error.message}`));
     worker.watching ??= this.#watchLeader(task, leader, worker);
     return leader;
   }

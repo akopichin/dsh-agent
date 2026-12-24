@@ -8,6 +8,7 @@ const MAIN_PRESET = 'dsh-agent-main';
 // Telegram гасит «печатает…» через 5 секунд.
 const TYPING_EVERY_MS = 4000;
 const PAGE_MESSAGES = 200;
+const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
 
 /** Чем закончился ответ, если не обычным образом. */
 const TURN_NOTICES = {
@@ -29,6 +30,7 @@ export class ChatBridge {
   #cwd;
   #commands;
   #tasks;
+  #show;
   #log;
   #retryDelayMs;
   #questions;
@@ -38,10 +40,11 @@ export class ChatBridge {
 
   /**
    * state: содержимое EMPTY_CHAT, save(state) записывает его на диск.
+   * show(sessionId, папка) добавляет разговор в список Desktop, повтор безвреден.
    * tasks: получает seenByMain(id реплики) и mainReady().
    * commands: { '/имя': () => текст ответа }, работают без модели.
    */
-  constructor({ sessions, telegram, state, save, cwd, commands = {}, tasks, log = () => {}, retryDelayMs = 2000 }) {
+  constructor({ sessions, telegram, state, save, cwd, commands = {}, tasks, show = async () => {}, log = () => {}, retryDelayMs = 2000 }) {
     this.#sessions = sessions;
     this.#telegram = telegram;
     this.#questions = new OwnerQuestions(telegram);
@@ -50,6 +53,7 @@ export class ChatBridge {
     this.#cwd = cwd;
     this.#commands = commands;
     this.#tasks = tasks;
+    this.#show = show;
     this.#log = log;
     this.#retryDelayMs = retryDelayMs;
   }
@@ -57,6 +61,7 @@ export class ChatBridge {
   /** Работает, пока не прервут signal. */
   async run(signal) {
     await this.#keep(signal, () => this.#createSession());
+    await this.#keep(signal, () => this.#show(this.sessionId, this.#cwd));
     await Promise.all([
       this.#keep(signal, () => this.#fromTelegram(signal)),
       this.#keep(signal, () => this.#toTelegram(signal)),
@@ -124,7 +129,9 @@ export class ChatBridge {
 
   async #receive(updateId, message, signal) {
     const { text } = message;
-    if (text === undefined) return this.#telegram.send('Пока понимаю только текст.', signal);
+    const image = imageOf(message);
+    if (image) return this.#receiveImage(updateId, message, image, signal);
+    if (text === undefined) return this.#telegram.send('Понимаю текст и картинки (JPEG, PNG, WebP, GIF).', signal);
     if (text === '/start') return this.#telegram.send('На связи. Пиши сюда или в DSH Desktop, это один разговор.', signal);
     if (text === '/status') return this.#telegram.send(this.#status(), signal);
     if (Object.hasOwn(this.#commands, text)) return this.#telegram.send(this.#commands[text](), signal);
@@ -132,7 +139,20 @@ export class ChatBridge {
     // О прерванном ответе сообщит само событие turn/end.
     if (text === '/heal') return this.#sessions.cancel({ sessionId: this.#state.sessionId });
     if (this.#questions.takeText(message)) return this.#telegram.react(message.message_id);
-    return this.#prompt(`tg-${updateId}-${message.message_id}`, text, signal);
+    return this.#prompt(`tg-${updateId}-${message.message_id}`, [{ type: 'text', text }], signal);
+  }
+
+  async #receiveImage(updateId, { message_id: messageId, caption }, { fileId, mediaType }, signal) {
+    let data;
+    try {
+      data = await this.#telegram.download(fileId, signal);
+    } catch (error) {
+      signal.throwIfAborted();
+      return this.#telegram.send(`Не смог скачать картинку: ${error.message}`, signal);
+    }
+    const content = [{ type: 'image', mediaType, data: data.toString('base64') }];
+    if (caption) content.push({ type: 'text', text: caption });
+    return this.#prompt(`tg-${updateId}-${messageId}`, content, signal);
   }
 
   #status() {
@@ -149,14 +169,14 @@ export class ChatBridge {
     // Агент не дождался и продолжил, поэтому поздний ответ уходит обычной репликой.
     const label = message.reply_markup?.inline_keyboard.flat().find((button) => button.callback_data === data)?.text;
     if (label === undefined) return this.#telegram.send('Этот вопрос уже закрыт, ответь сообщением.', signal);
-    return this.#prompt(`tg-${updateId}-${message.message_id}`, `Отвечаю на вопрос «${message.text}»: ${label}`, signal);
+    return this.#prompt(`tg-${updateId}-${message.message_id}`, [{ type: 'text', text: `Отвечаю на вопрос «${message.text}»: ${label}` }], signal);
   }
 
   /** Повтор с тем же requestId DSH отбрасывает, поэтому после сбоя сообщение не задвоится. */
-  async #prompt(requestId, text, signal) {
+  async #prompt(requestId, content, signal) {
     const { sessionId } = this.#state;
     try {
-      await this.#sessions.prompt({ sessionId, requestId, mode: 'queue', content: [{ type: 'text', text }] }, signal);
+      await this.#sessions.prompt({ sessionId, requestId, mode: 'queue', content }, signal);
     } catch (error) {
       signal.throwIfAborted();
       this.#problem(`сообщение не передано: ${error.message}`);
@@ -243,5 +263,12 @@ export class ChatBridge {
     this.#save(this.#state);
   }
 }
+
+/** Фотография приходит в нескольких размерах, последний самый большой. */
+const imageOf = ({ photo, document }) => {
+  if (photo) return { fileId: photo.at(-1).file_id, mediaType: 'image/jpeg' };
+  if (IMAGE_TYPES.includes(document?.mime_type)) return { fileId: document.file_id, mediaType: document.mime_type };
+  return null;
+};
 
 const textOf = (content) => content.filter(({ type }) => type === 'text').map(({ text }) => text).join('\n\n');

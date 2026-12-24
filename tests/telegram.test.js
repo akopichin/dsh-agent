@@ -91,3 +91,17 @@ test('отказ показывает причину без токена, укр
   await telegram.react(1);
   await telegram.typing();
 });
+
+test('файл скачивается по ссылке из getFile, ошибка не раскрывает токен', async (t) => {
+  const server = http.createServer((request, response) => {
+    if (request.url === `/bot${encodeURIComponent('СЕКРЕТ')}/getFile`) response.end(JSON.stringify(ok({ file_path: 'photos/1.jpg' })));
+    else if (request.url === `/file/bot${encodeURIComponent('СЕКРЕТ')}/photos/1.jpg` && !server.broken) response.end('байты');
+    else { response.statusCode = 404; response.end(); }
+  });
+  await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const telegram = new Telegram({ token: 'СЕКРЕТ', chatId: '7', apiBase: `http://127.0.0.1:${server.address().port}` });
+  assert.equal((await telegram.download('f', signal())).toString(), 'байты');
+  server.broken = true;
+  await assert.rejects(telegram.download('f', signal()), (error) => /404/.test(error.message) && !error.message.includes('СЕКРЕТ'));
+});

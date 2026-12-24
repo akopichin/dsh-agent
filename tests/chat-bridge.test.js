@@ -64,6 +64,13 @@ class FakeTelegram extends EventEmitter {
 
   write(id, text, date = 100 + id) { this.pending.push({ id, message: { message_id: id * 10, text, date } }); this.emit('update'); }
 
+  attach(id, message) { this.pending.push({ id, message: { message_id: id * 10, date: 100 + id, ...message } }); this.emit('update'); }
+
+  async download(fileId) {
+    if (fileId === 'нет') throw new Error('файл слишком большой');
+    return Buffer.from(fileId);
+  }
+
   async* updates(offset, signal) {
     let next = offset;
     while (!signal.aborted) {
@@ -98,7 +105,7 @@ function setup(t, sessions = new FakeSessions(), saved = { ...EMPTY_CHAT }, comm
   const telegram = new FakeTelegram();
   const stop = new AbortController();
   const env = { sessions, telegram, saved, stop: () => stop.abort() };
-  const bridge = new ChatBridge({ sessions, telegram, state: saved, save: (state) => { env.saved = state; }, cwd: '/w', commands, retryDelayMs: 1 });
+  const bridge = new ChatBridge({ sessions, telegram, state: saved, save: (state) => { env.saved = state; }, cwd: '/w', commands, show: async (...args) => { env.shown = args; }, retryDelayMs: 1 });
   env.bridge = bridge;
   env.done = bridge.run(stop.signal);
   t.after(async () => { stop.abort(); await env.done; });
@@ -106,14 +113,32 @@ function setup(t, sessions = new FakeSessions(), saved = { ...EMPTY_CHAT }, comm
 }
 
 test('сообщение из Telegram получает 👀, «печатает» и ответ', async (t) => {
-  const { sessions, telegram } = setup(t);
+  const env = setup(t);
+  const { sessions, telegram } = env;
   telegram.write(1, 'привет');
   await wait(() => telegram.reactions.length === 1);
+  assert.deepEqual(env.shown, ['s1', '/w']);
   assert.deepEqual(telegram.reactions, [10]);
   assert.equal(telegram.typings, 1);
   sessions.answer('здравствуй');
   await wait(() => telegram.sent.length === 1);
   assert.deepEqual(telegram.sent, ['здравствуй']);
+});
+
+test('картинка уходит в DSH вместе с подписью, сбой скачивания виден', async (t) => {
+  const { sessions, telegram } = setup(t);
+  telegram.attach(1, { photo: [{ file_id: 'мелкая' }, { file_id: 'крупная' }], caption: 'что тут?' });
+  telegram.attach(2, { document: { file_id: 'файл', mime_type: 'image/png' } });
+  telegram.attach(3, { photo: [{ file_id: 'нет' }] });
+  telegram.attach(4, { sticker: {} });
+  await wait(() => telegram.sent.length >= 2);
+  const base64 = (text) => Buffer.from(text).toString('base64');
+  assert.deepEqual(sessions.log.filter(({ type }) => type === 'user/message').map(({ data }) => data.content), [
+    [{ type: 'image', mediaType: 'image/jpeg', data: base64('крупная') }, { type: 'text', text: 'что тут?' }],
+    [{ type: 'image', mediaType: 'image/png', data: base64('файл') }],
+  ]);
+  assert.match(telegram.sent[0], /файл слишком большой/);
+  assert.match(telegram.sent[1], /картинки/);
 });
 
 test('разговор из Desktop виден в Telegram, служебный контекст нет', async (t) => {

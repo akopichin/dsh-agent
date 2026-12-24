@@ -4,6 +4,7 @@ import { split, toHtml } from './telegram-format.js';
 
 const POLL_SECONDS = 50;
 const REQUEST_TIMEOUT_MS = 20_000;
+const DOWNLOAD_TIMEOUT_MS = 60_000;
 // Лимит Telegram 4096 знаков, запас на разметку.
 const MESSAGE_LIMIT = 3500;
 const PLAIN_PART = new RegExp(`[^]{1,${MESSAGE_LIMIT}}`, 'g');
@@ -20,11 +21,13 @@ class TelegramError extends Error {
 /** Бот, который говорит только с владельцем. */
 export class Telegram {
   #url;
+  #fileUrl;
   #chatId;
   #retryDelayMs;
 
   constructor({ token, chatId, apiBase = 'https://api.telegram.org', retryDelayMs = 5000 }) {
     this.#url = `${apiBase}/bot${token}`;
+    this.#fileUrl = `${apiBase}/file/bot${token}`;
     this.#chatId = Number(chatId);
     this.#retryDelayMs = retryDelayMs;
   }
@@ -71,6 +74,14 @@ export class Telegram {
       }
     }
     return this.#persist('sendMessage', { ...message, text }, signal);
+  }
+
+  /** Содержимое файла, который прислал владелец. */
+  async download(fileId, signal) {
+    const { file_path: file } = await this.#persist('getFile', { file_id: fileId }, signal);
+    const response = await fetch(`${this.#fileUrl}/${file}`, { signal: AbortSignal.any([signal, AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS)]) });
+    if (!response.ok) throw new Error(`Telegram не отдал файл: ${response.status}`);
+    return Buffer.from(await response.arrayBuffer());
   }
 
   async react(messageId) {

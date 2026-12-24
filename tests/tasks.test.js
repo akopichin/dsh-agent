@@ -71,9 +71,10 @@ class FakeChannel extends EventEmitter {
 
 function setup(t, root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tasks-')), sessions = new FakeSessions()) {
   const channels = [];
+  const shown = [];
   const store = new Store(path.join(root, 'state.db'));
   const tasks = new Tasks({
-    store, sessions, root, mainSession: () => 'главный', retryDelayMs: 2,
+    store, sessions, root, mainSession: () => 'главный', show: async (...args) => { shown.push(args); }, retryDelayMs: 2,
     openChannel: ({ id }) => { const channel = new FakeChannel(); channel.id = id; channels.push(channel); return channel; },
   });
   const tools = (role) => Object.fromEntries(toolsFor(role, tasks).map((tool) => [tool.name, tool]));
@@ -82,7 +83,7 @@ function setup(t, root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tasks-')), s
   const close = async () => { if (open) { open = false; await tasks.close(); store.close(); } };
   t.after(async () => { await close(); fs.rmSync(root, { recursive: true, force: true }); });
   return {
-    root, sessions, store, tasks, channels, close,
+    root, sessions, store, tasks, channels, shown, close,
     main: (name, args = {}) => main[name].execute(args, {}),
     leader: (name, args = {}, session = 'ведущий1') => leader[name].execute(args, { agent: { session: { id: session } } }),
     async begin() {
@@ -97,6 +98,7 @@ test('задача проходит путь от поручения до ито
   const env = setup(t);
   const task = await env.begin();
   assert.equal(env.sessions.preset, 'dsh-agent-leader');
+  assert.deepEqual(env.shown, [['ведущий1', env.root]]);
   assert.match(env.sessions.to('ведущий1')[0], /доведи 4\.0\.0/);
 
   await env.leader('clodik_send', { text: 'сделай' });
