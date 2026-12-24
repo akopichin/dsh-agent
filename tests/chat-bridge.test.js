@@ -102,11 +102,11 @@ class FakeTelegram extends EventEmitter {
   async typing() { this.typings += 1; }
 }
 
-function setup(t, sessions = new FakeSessions(), saved = { ...EMPTY_CHAT }, commands = {}, onTurn = () => {}) {
+function setup(t, sessions = new FakeSessions(), saved = { ...EMPTY_CHAT }, commands = {}, onEvent = () => {}) {
   const telegram = new FakeTelegram();
   const stop = new AbortController();
   const env = { sessions, telegram, saved, stop: () => stop.abort() };
-  const bridge = new ChatBridge({ sessions, telegram, state: saved, save: (state) => { env.saved = state; }, cwd: '/w', commands, onTurn, tasks: { mainReady() {}, seenByMain() {}, ownerAnswer: async (...args) => { env.answered = args; if (args[2] === 'поздно') throw new Error('Такой активной задачи нет'); return 'Передал clodik дословно.'; } }, show: async (...args) => { env.shown = args; }, transcribe: async (audio) => { if (`${audio}` === 'шум') throw new Error('нет программы'); return `${audio}`.trim(); }, decide: (...args) => { env.decided = args; return args[1] === 'once'; }, retryDelayMs: 1 });
+  const bridge = new ChatBridge({ sessions, telegram, state: saved, save: (state) => { env.saved = state; }, cwd: '/w', commands, onEvent, tasks: { mainReady() {}, seenByMain() {}, ownerAnswer: async (...args) => { env.answered = args; if (args[2] === 'поздно') throw new Error('Такой активной задачи нет'); return 'Передал clodik дословно.'; } }, show: async (...args) => { env.shown = args; }, transcribe: async (audio) => { if (`${audio}` === 'шум') throw new Error('нет программы'); return `${audio}`.trim(); }, decide: (...args) => { env.decided = args; return args[1] === 'once'; }, retryDelayMs: 1 });
   env.bridge = bridge;
   env.done = bridge.run(stop.signal);
   t.after(async () => { stop.abort(); await env.done; });
@@ -429,10 +429,10 @@ test('реплай на вопрос по задаче уходит в неё, �
   await wait(() => sessions.log.length === 4);
 });
 
-test('команда получает параметр, её ошибка видна, о сбое модели узнаёт плагин', async (t) => {
+test('команда получает параметр, её ошибка видна, события сессии видит плагин', async (t) => {
   const turns = [];
   const commands = { '/brain': async (name) => { if (name === 'x') throw new Error('Нет модели x'); return `модель ${name}`; } };
-  const { sessions, telegram } = setup(t, undefined, undefined, commands, (failure) => turns.push(failure));
+  const { sessions, telegram } = setup(t, undefined, undefined, commands, ({ type, data }) => { if (type === 'turn/end') turns.push(data.reason.kind); });
   telegram.write(1, '/brain');
   telegram.write(2, '/brain  codex/gpt 5');
   telegram.write(3, '/brain x');
@@ -443,5 +443,5 @@ test('команда получает параметр, её ошибка вид
   sessions.append('turn/end', { reason: { kind: 'error', error: { message: 'лимит' } } });
   sessions.append('turn/end', { reason: { kind: 'completed' } });
   await wait(() => turns.length === 2);
-  assert.deepEqual(turns, ['лимит', null]);
+  assert.deepEqual(turns, ['error', 'completed']);
 });

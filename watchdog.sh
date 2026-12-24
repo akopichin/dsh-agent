@@ -1,51 +1,71 @@
 #!/bin/sh
 # Сторож DSH: launchd запускает его раз в минуту. Ставит и убирает его install-watchdog.sh.
-# Плагин пишет heartbeat (отметка, pid, приложение, файлы токена и чата, адрес Telegram),
-# а при обычном выходе closed (время, сколько задач не закончено).
+# Плагин пишет heartbeat (отметка в мс, pid, приложение, сколько задач не закончено, файлы токена
+# и чата, адрес Telegram), а когда его выключают как положено, создаёт closed.
 set -u
 root=${1:-$HOME/.dsh-agent}
 hang_checks=${2:-60}
 state=$root/watchdog
 
 [ -f "$root/heartbeat" ] || exit 0
-{ read -r mark; read -r _pid; read -r app; read -r token_file; read -r chat_file; read -r api; } < "$root/heartbeat"
+{ read -r mark; read -r pid; read -r app; read -r unfinished; read -r token_file; read -r chat_file; read -r api; } < "$root/heartbeat"
 [ -n "$app" ] || exit 0
 mkdir -p "$state"
 now=$(date +%s)
+app_pattern=$(printf '%s' "$app" | sed 's/[][\.*^$+?(){}|]/\\&/g')
 
 saved() { cat "$state/$1" 2>/dev/null; }
 
-# Токен идёт через stdin: в списке процессов его не видно.
-tell() {
-  echo "$(date '+%F %T') $1" >> "$state/log"
+# Неотправленное ждёт следующей проверки. Токен идёт через stdin: в списке процессов его не видно.
+send_waiting() {
+  [ -f "$state/message" ] || return 0
   printf 'url = "%s/bot%s/sendMessage"\ndata-urlencode = "chat_id=%s"\n' "$api" "$(cat "$token_file")" "$(cat "$chat_file")" |
-    curl -sS -m 20 --retry 3 -o /dev/null -K - --data-urlencode "text=$1" 2>> "$state/log"
+    curl -fsS -m 20 -o /dev/null -K - --data-urlencode "text@$state/message" 2> "$state/send-error" && rm -f "$state/message"
 }
 
-# Не больше трёх раз в час, о четвёртом сообщает один раз.
+tell() {
+  echo "$(date '+%F %T') $1" >> "$state/log"
+  echo "$1" >> "$state/message"
+  send_waiting
+}
+
+recent_starts() { saved starts | awk -v from=$((now - 3600)) '$1 > from'; }
+
+# Не больше трёх раз в час. Дальше сторож молчит, пока DSH не проработает час без его помощи.
 start_dsh() {
-  recent=$(saved starts | awk -v from=$((now - 3600)) '$1 > from')
+  [ -f "$state/gave-up" ] && exit 0
+  recent=$(recent_starts)
   if [ "$(printf '%s\n' "$recent" | grep -c .)" -ge 3 ]; then
-    [ -f "$state/gave-up" ] || tell "🆘 DSH падает снова и снова, больше трёх раз в час не поднимаю. $1"
     touch "$state/gave-up"
+    tell "🆘 DSH падает снова и снова, больше его не поднимаю. $1"
     exit 0
   fi
-  rm -f "$state/gave-up"
   printf '%s\n%s\n' "$recent" "$now" | grep . > "$state/starts"
   echo 0 > "$state/unchanged"
   if open -g "$app"; then tell "🔁 $1 Поднял его снова."; else tell "🆘 $1 Запустить его не получилось."; fi
   exit 0
 }
 
-rebooted_since() {
-  boot=$(sysctl -n kern.boottime | sed 's/^{ sec = \([0-9]*\).*/\1/')
-  [ "$boot" -gt "$1" ]
+restart_dsh() {
+  echo "$mark" > "$state/restarted"
+  pgrep -f "^$app_pattern/Contents/" | xargs kill -9
+  sleep 2
+  start_dsh "$1"
 }
 
-if ! pgrep -f "^$app/Contents/MacOS/" > /dev/null; then
-  [ -f "$root/closed" ] || start_dsh "DSH упал."
-  { read -r closed_at; read -r unfinished; } < "$root/closed"
-  if [ "$unfinished" -gt 0 ] && rebooted_since "$closed_at"; then start_dsh "Mac перезагрузился, а задачи не закончены."; fi
+rebooted() {
+  boot=$(sysctl -n kern.boottime | sed 's/^{ sec = \([0-9]*\).*/\1/')
+  [ "$boot" -gt "${mark%???}" ]
+}
+
+send_waiting
+
+if ! pgrep -f "^$app_pattern/Contents/MacOS/" > /dev/null; then
+  if rebooted; then
+    [ "$unfinished" -gt 0 ] && start_dsh "Mac перезагрузился, а задачи не закончены."
+  elif [ ! -f "$root/closed" ]; then
+    start_dsh "DSH упал."
+  fi
   exit 0
 fi
 
@@ -56,13 +76,18 @@ fi
 if [ "$mark" = "$(saved mark)" ]; then unchanged=$(($(saved unchanged) + 1)); else unchanged=0; fi
 echo "$mark" > "$state/mark"
 echo "$unchanged" > "$state/unchanged"
+[ "$unchanged" -eq 0 ] && [ -z "$(recent_starts)" ] && rm -f "$state/gave-up"
+
+# Плагины живут в отдельном процессе DSH. Окно остаётся открытым, даже когда этот процесс упал.
+plugins=$(pgrep -f "^$app_pattern/Contents/.*dsh-desktop-host/lib/index\.js")
 
 if [ "$mark" = "$(saved restarted)" ]; then
   [ "$unchanged" -eq 10 ] && tell "🆘 DSH перезапущен, но помощник в нём не ожил. Больше его не трогаю, посмотри сам."
-elif [ "$unchanged" -ge "$hang_checks" ]; then
+elif echo "$plugins" | grep -qx "$pid"; then
+  [ "$unchanged" -ge "$hang_checks" ] && restart_dsh "DSH завис."
+elif [ "$unchanged" -ge 3 ]; then
+  [ -z "$plugins" ] && restart_dsh "DSH упал, осталось только окно."
   echo "$mark" > "$state/restarted"
-  pgrep -f "^$app/Contents/" | xargs kill -9
-  sleep 2
-  start_dsh "DSH завис."
+  tell "⚠️ DSH работает, но помощник в нём выключен. Сам я его не трогаю."
 fi
 exit 0

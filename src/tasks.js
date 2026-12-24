@@ -32,7 +32,7 @@ export class Tasks {
   #show;
   #host;
   #watcher;
-  #onTurn;
+  #onEvent;
   #log;
   #retryDelayMs;
   #stop = new AbortController();
@@ -43,8 +43,8 @@ export class Tasks {
   /** Реплики, оставшиеся в очереди главного с прошлого запуска. */
   #leftInMain;
 
-  /** mainSession() возвращает id сессии главного, openChannel({ id, cwd }) создаёт канал до clodik, show(sessionId, папка) добавляет разговор в список Desktop, onTurn(sessionId, сбой) узнаёт об ошибке модели или null. */
-  constructor({ store, sessions, mainSession, root, openChannel, show = async () => {}, host = NO_HOST, watcher = NO_WATCHER, onTurn = () => {}, log = () => {}, retryDelayMs = 5000 }) {
+  /** mainSession() возвращает id сессии главного, openChannel({ id, cwd }) создаёт канал до clodik, show(sessionId, папка) добавляет разговор в список Desktop, onEvent(sessionId, событие) получает новые события ведущих. */
+  constructor({ store, sessions, mainSession, root, openChannel, show = async () => {}, host = NO_HOST, watcher = NO_WATCHER, onEvent = () => {}, log = () => {}, retryDelayMs = 5000 }) {
     this.#store = store;
     this.#sessions = sessions;
     this.#mainSession = mainSession;
@@ -53,7 +53,7 @@ export class Tasks {
     this.#show = show;
     this.#host = host;
     this.#watcher = watcher;
-    this.#onTurn = onTurn;
+    this.#onEvent = onEvent;
     this.#log = log;
     this.#retryDelayMs = retryDelayMs;
     this.#leftInMain = store.sentToMain();
@@ -127,9 +127,18 @@ export class Tasks {
   /** Прерывает ведущего и просит продолжить. */
   heal(id) {
     const task = this.#active(this.#store.task(id));
-    if (task.leader) this.#sessions.cancel({ sessionId: task.leader });
+    this.#interrupt(task);
     this.#notify(task, 'leader', 'Владелец прервал твой ответ: похоже, ты завис. Проверь, на чём остановилась задача, и продолжай.');
     return `Прервал ведущего задачи «${task.title}» и попросил продолжить.`;
+  }
+
+  /** Разговор, который DSH ещё не открывал после запуска, прерывать не нужно: отказ не мешает остальному. */
+  #interrupt({ id, leader }) {
+    try {
+      if (leader) this.#sessions.cancel({ sessionId: leader });
+    } catch (error) {
+      this.#log(`прерывание ведущего ${id}: ${error.message}`);
+    }
   }
 
   /** Модель не ответила: сессия пробует ещё раз. */
@@ -155,7 +164,7 @@ export class Tasks {
   stop(id) {
     const task = this.#active(this.#store.task(id));
     const left = this.#watcher.lines(id);
-    if (task.leader) this.#sessions.cancel({ sessionId: task.leader });
+    this.#interrupt(task);
     this.#end(task, 'stopped');
     return left;
   }
@@ -368,6 +377,7 @@ export class Tasks {
       try {
         for await (const frame of this.#sessions.follow({ address, maxMessages: SESSION_PAGE }, signal)) {
           const events = frame.type === 'snapshot' ? frame.records.map(({ event }) => event) : [frame.event];
+          if (frame.type === 'event') this.#onEvent(sessionId, frame.event);
           for (const { type, data } of events) {
             const eventId = type === 'user/message' && eventIdOf(data.source);
             if (eventId) this.#store.markSeen(eventId);
@@ -382,7 +392,6 @@ export class Tasks {
   }
 
   #leaderFinished(task, worker, reason) {
-    this.#onTurn(this.#store.task(task.id).leader, reason.kind === 'error' ? reason.error.message : null);
     const failure = LEADER_FAILURES[reason.kind]?.(reason);
     if (failure) {
       this.#notify(task, 'main', `⚠️ Ведущий задачи «${task.title}» (${task.id}) не смог ответить: ${failure}`);

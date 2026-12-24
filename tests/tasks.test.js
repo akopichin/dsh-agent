@@ -77,7 +77,7 @@ function setup(t, root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tasks-')), s
   const watcher = { left: [], busy: () => false, lines() { return this.left; }, open() { return this.left.map((line) => `w1: ${line}`); }, taskEnded() {} };
   const store = new Store(path.join(root, 'state.db'));
   const tasks = new Tasks({
-    store, sessions, root, mainSession: () => 'главный', show: async (...args) => { shown.push(args); }, host, watcher, retryDelayMs: 2, onTurn: (...args) => turns.push(args),
+    store, sessions, root, mainSession: () => 'главный', show: async (...args) => { shown.push(args); }, host, watcher, retryDelayMs: 2, onEvent: (sessionId, { type, data }) => { if (type === 'turn/end') turns.push([sessionId, data.reason.kind]); },
     openChannel: ({ id }) => { const channel = new FakeChannel(); channel.id = id; channels.push(channel); return channel; },
   });
   const tools = (role) => Object.fromEntries(toolsFor(role, { tasks }).map((tool) => [tool.name, tool]));
@@ -153,7 +153,7 @@ test('фоновое сообщение, остановка и отказ clodik
   assert.match(env.sessions.to('главный')[0], /⚠️[^]*не поднялся/);
   env.sessions.end('ведущий1', { kind: 'error', error: { message: 'лимит модели' } });
   await wait(() => env.turns.length === 1);
-  assert.deepEqual(env.turns, [['ведущий1', 'лимит модели']]);
+  assert.deepEqual(env.turns, [['ведущий1', 'error']]);
   env.tasks.retry('ведущий1');
   await wait(() => /Продолжай с того же места/.test(env.sessions.to('ведущий1').at(-1)));
   env.tasks.retry('главный');
@@ -381,6 +381,7 @@ test('владелец прерывает ведущего и читает по�
   await wait(() => env.tasks.log(task.id) === 'думаю над *планом*');
   assert.throws(() => env.tasks.log('нет'), /Такой задачи нет/);
   assert.deepEqual(env.tasks.leaders(), ['ведущий1']);
+  env.sessions.cancel = () => { throw new Error('session not found'); };
   assert.match(env.tasks.heal(task.id), /релиз/);
   await wait(() => /прервал твой ответ/.test(env.sessions.to('ведущий1').at(-1)));
   assert.throws(() => env.tasks.heal('нет'), /активной задачи нет/);

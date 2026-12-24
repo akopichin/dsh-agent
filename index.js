@@ -89,18 +89,20 @@ function start(ctx, root, config, log) {
   const reports = new Reports({ store, telegram, describe: (task) => describeTask(tasks.withProgress(task)), log });
   const brain = new Brain({
     llm: ctx.llm,
-    current: () => ctx.agentDefaultModel.currentSelection(),
+    // Пока сессия ничего не выбирала и не спрашивала, она на модели по умолчанию.
+    current: async (sessionId) => {
+      const known = await ctx.sessionController.projections({ sessionId }, stop.signal);
+      return known?.values.modelSelection?.next ?? ctx.agentDefaultModel.currentSelection();
+    },
     select: (sessionId, model) => ctx.sessionController.selectModel({ sessionId, ...model }),
     sessions: () => [bridge.sessionId, ...tasks.leaders()].filter(Boolean),
     retry: (sessionId) => tasks.retry(sessionId),
     tell: (text) => telegram.send(text, stop.signal).catch((error) => { if (!stop.signal.aborted) log(`модель: ${error.message}`); }),
     state: readJson(brainFile, EMPTY_BRAIN),
     save: (state) => writeJson(brainFile, state),
+    log,
   });
-  const onTurn = (sessionId, failure) => {
-    if (failure === null) brain.worked(sessionId);
-    else brain.failed(sessionId, failure).catch((error) => log(`запасная модель: ${error.message}`));
-  };
+  const onEvent = (sessionId, event) => { brain.onEvent(sessionId, event).catch((error) => log(`модель: ${error.message}`)); };
   const tasks = new Tasks({
     store,
     sessions: ctx.sessionController,
@@ -109,7 +111,7 @@ function start(ctx, root, config, log) {
     show,
     host,
     watcher,
-    onTurn,
+    onEvent,
     openChannel: ({ id, cwd: folder }) => new ClodikChannel({ id, cwd: folder, root: path.join(root, 'workers'), command: clodik }),
     log,
   });
@@ -130,16 +132,16 @@ function start(ctx, root, config, log) {
     save: (state) => writeJson(stateFile, state),
     cwd,
     commands,
-    onTurn: (failure) => onTurn(bridge.sessionId, failure),
+    onEvent: (event) => onEvent(bridge.sessionId, event),
     tasks,
     show: showMain,
     decide: (id, key) => host.decide(id, key),
     transcribe: (audio, signal) => transcribe(audio, { model: path.join(root, 'whisper.bin'), signal }),
     log,
   });
-  const closedByOwner = keepHeartbeat({ root, telegram: { tokenFile, chatIdFile, apiBase }, unfinished: () => store.activeTasks().length, log });
+  const stopHeartbeat = keepHeartbeat({ root, telegram: { tokenFile, chatIdFile, apiBase }, unfinished: () => store.activeTasks().length, log });
   ctx.effect(() => async () => {
-    closedByOwner();
+    stopHeartbeat();
     stop.abort();
     brain.close();
     await Promise.all([tasks.close(), host.close(), watcher.close(), reports.close()]);

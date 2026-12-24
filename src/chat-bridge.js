@@ -33,7 +33,7 @@ export class ChatBridge {
   #save;
   #cwd;
   #commands;
-  #onTurn;
+  #onEvent;
   #tasks;
   #show;
   #transcribe;
@@ -52,9 +52,9 @@ export class ChatBridge {
    * decide(id, ответ) принимает решение по команде на Mac, false: вопрос уже закрыт.
    * tasks: получает seenByMain(id реплики), mainReady() и ownerAnswer(id задачи, вопрос, ответ).
    * commands: { '/имя': (параметр) => текст ответа }, работают без модели.
-   * onTurn(сбой) сообщает, чем закончился ответ: текст ошибки модели или null.
+   * onEvent(событие) получает новые события сессии.
    */
-  constructor({ sessions, telegram, state, save, cwd, commands = {}, onTurn = () => {}, tasks, show = async () => {}, transcribe, decide = () => false, log = () => {}, retryDelayMs = 2000 }) {
+  constructor({ sessions, telegram, state, save, cwd, commands = {}, onEvent = () => {}, tasks, show = async () => {}, transcribe, decide = () => false, log = () => {}, retryDelayMs = 2000 }) {
     this.#sessions = sessions;
     this.#telegram = telegram;
     this.#questions = new OwnerQuestions(telegram);
@@ -62,7 +62,7 @@ export class ChatBridge {
     this.#save = save;
     this.#cwd = cwd;
     this.#commands = commands;
-    this.#onTurn = onTurn;
+    this.#onEvent = onEvent;
     this.#tasks = tasks;
     this.#show = show;
     this.#transcribe = transcribe;
@@ -251,8 +251,7 @@ export class ChatBridge {
       if (frame.type === 'snapshot') await this.#catchUp(address, frame, signal);
       else if (frame.type === 'event') {
         await this.#deliver(frame.event, signal);
-        const { type, data } = frame.event;
-        if (type === 'turn/end') this.#onTurn(data.reason.kind === 'error' ? data.reason.error.message : null);
+        this.#onEvent(frame.event);
       }
     }
     throw new Error('чтение сессии закончилось');
