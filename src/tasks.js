@@ -12,7 +12,6 @@ export const eventIdOf = (source) => EVENT_REQUEST.exec(source?.rpcId ?? '')?.[1
 
 /** Ведущий закончил ответ не по своей воле. Прерывание владельцем сюда не входит. */
 const LEADER_FAILURES = {
-  error: ({ error }) => error.message,
   blocked: () => 'DSH не принимает реплики, возможно, разговор ведущего в архиве',
   'max-tokens': () => 'ответ обрезан, модель дошла до предела длины',
 };
@@ -33,6 +32,7 @@ export class Tasks {
   #show;
   #host;
   #watcher;
+  #onTurn;
   #log;
   #retryDelayMs;
   #stop = new AbortController();
@@ -43,8 +43,8 @@ export class Tasks {
   /** Реплики, оставшиеся в очереди главного с прошлого запуска. */
   #leftInMain;
 
-  /** mainSession() возвращает id сессии главного, openChannel({ id, cwd }) создаёт канал до clodik, show(sessionId, папка) добавляет разговор в список Desktop. */
-  constructor({ store, sessions, mainSession, root, openChannel, show = async () => {}, host = NO_HOST, watcher = NO_WATCHER, log = () => {}, retryDelayMs = 5000 }) {
+  /** mainSession() возвращает id сессии главного, openChannel({ id, cwd }) создаёт канал до clodik, show(sessionId, папка) добавляет разговор в список Desktop, onTurn(sessionId, сбой) узнаёт об ошибке модели или null. */
+  constructor({ store, sessions, mainSession, root, openChannel, show = async () => {}, host = NO_HOST, watcher = NO_WATCHER, onTurn = () => {}, log = () => {}, retryDelayMs = 5000 }) {
     this.#store = store;
     this.#sessions = sessions;
     this.#mainSession = mainSession;
@@ -53,6 +53,7 @@ export class Tasks {
     this.#show = show;
     this.#host = host;
     this.#watcher = watcher;
+    this.#onTurn = onTurn;
     this.#log = log;
     this.#retryDelayMs = retryDelayMs;
     this.#leftInMain = store.sentToMain();
@@ -121,6 +122,33 @@ export class Tasks {
     const task = this.#active(this.#store.task(id));
     this.#store.setWaitsOwner(task.id, false);
     this.#notify(task, 'leader', `[от главного]\n\n${text}`);
+  }
+
+  /** Прерывает ведущего и просит продолжить. */
+  heal(id) {
+    const task = this.#active(this.#store.task(id));
+    if (task.leader) this.#sessions.cancel({ sessionId: task.leader });
+    this.#notify(task, 'leader', 'Владелец прервал твой ответ: похоже, ты завис. Проверь, на чём остановилась задача, и продолжай.');
+    return `Прервал ведущего задачи «${task.title}» и попросил продолжить.`;
+  }
+
+  /** Модель не ответила: сессия пробует ещё раз. */
+  retry(sessionId) {
+    const task = this.#store.taskOfLeader(sessionId);
+    if (!task) this.#store.addEvent(null, 'main', '🔁 Прошлый ответ не получился из-за сбоя модели. Ответь на последнее сообщение владельца.');
+    else if (task.status === 'active') this.#store.addEvent(task.id, 'leader', 'Прошлый ответ не получился из-за сбоя модели. Продолжай с того же места.');
+    this.#deliver();
+  }
+
+  /** Ведущие незаконченных задач. */
+  leaders() {
+    return this.#store.activeTasks().map(({ leader }) => leader).filter(Boolean);
+  }
+
+  log(id) {
+    const task = this.#store.task(id);
+    if (!task) throw new Error('Такой задачи нет');
+    return this.#store.lastClodik(id) ?? 'clodik ещё ничего не писал.';
   }
 
   /** Возвращает строки о ранах, которые остались идти сами по себе. */
@@ -354,6 +382,7 @@ export class Tasks {
   }
 
   #leaderFinished(task, worker, reason) {
+    this.#onTurn(this.#store.task(task.id).leader, reason.kind === 'error' ? reason.error.message : null);
     const failure = LEADER_FAILURES[reason.kind]?.(reason);
     if (failure) {
       this.#notify(task, 'main', `⚠️ Ведущий задачи «${task.title}» (${task.id}) не смог ответить: ${failure}`);

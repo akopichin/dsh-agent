@@ -102,11 +102,11 @@ class FakeTelegram extends EventEmitter {
   async typing() { this.typings += 1; }
 }
 
-function setup(t, sessions = new FakeSessions(), saved = { ...EMPTY_CHAT }, commands = {}) {
+function setup(t, sessions = new FakeSessions(), saved = { ...EMPTY_CHAT }, commands = {}, onTurn = () => {}) {
   const telegram = new FakeTelegram();
   const stop = new AbortController();
   const env = { sessions, telegram, saved, stop: () => stop.abort() };
-  const bridge = new ChatBridge({ sessions, telegram, state: saved, save: (state) => { env.saved = state; }, cwd: '/w', commands, tasks: { mainReady() {}, seenByMain() {}, ownerAnswer: async (...args) => { env.answered = args; if (args[2] === 'поздно') throw new Error('Такой активной задачи нет'); return 'Передал clodik дословно.'; } }, show: async (...args) => { env.shown = args; }, transcribe: async (audio) => { if (`${audio}` === 'шум') throw new Error('нет программы'); return `${audio}`.trim(); }, decide: (...args) => { env.decided = args; return args[1] === 'once'; }, retryDelayMs: 1 });
+  const bridge = new ChatBridge({ sessions, telegram, state: saved, save: (state) => { env.saved = state; }, cwd: '/w', commands, onTurn, tasks: { mainReady() {}, seenByMain() {}, ownerAnswer: async (...args) => { env.answered = args; if (args[2] === 'поздно') throw new Error('Такой активной задачи нет'); return 'Передал clodik дословно.'; } }, show: async (...args) => { env.shown = args; }, transcribe: async (audio) => { if (`${audio}` === 'шум') throw new Error('нет программы'); return `${audio}`.trim(); }, decide: (...args) => { env.decided = args; return args[1] === 'once'; }, retryDelayMs: 1 });
   env.bridge = bridge;
   env.done = bridge.run(stop.signal);
   t.after(async () => { stop.abort(); await env.done; });
@@ -212,7 +212,7 @@ test('команды работают без модели', async (t) => {
   telegram.write(2, '/heal');
   telegram.write(3, 'вопрос');
   await wait(() => telegram.sent.length === 3);
-  assert.deepEqual(telegram.sent.slice(0, 2), ['Свободен.', 'Сейчас нечего прерывать.']);
+  assert.deepEqual(telegram.sent.slice(0, 2), ['Свободен.', 'Сейчас нечего прерывать. Ведущего прерывает /heal с id задачи.']);
   assert.match(telegram.sent[2], /нет модели/);
   sessions.append('turn/start', {});
   await wait(() => telegram.typings === 1);
@@ -427,4 +427,21 @@ test('реплай на вопрос по задаче уходит в неё, �
   telegram.attach(4, { text: 'а это главному', reply_to_message: { from: bot, text: 'ответ помощника' } });
   telegram.attach(5, { text: 'и это', reply_to_message: { from: { is_bot: false }, text: start.text } });
   await wait(() => sessions.log.length === 4);
+});
+
+test('команда получает параметр, её ошибка видна, о сбое модели узнаёт плагин', async (t) => {
+  const turns = [];
+  const commands = { '/brain': async (name) => { if (name === 'x') throw new Error('Нет модели x'); return `модель ${name}`; } };
+  const { sessions, telegram } = setup(t, undefined, undefined, commands, (failure) => turns.push(failure));
+  telegram.write(1, '/brain');
+  telegram.write(2, '/brain  codex/gpt 5');
+  telegram.write(3, '/brain x');
+  await wait(() => telegram.sent.length === 3);
+  assert.deepEqual(telegram.sent, ['модель undefined', 'модель codex/gpt 5', 'Не получилось: Нет модели x']);
+  telegram.write(4, '/неизвестная команда');
+  await wait(() => sessions.log.length === 2);
+  sessions.append('turn/end', { reason: { kind: 'error', error: { message: 'лимит' } } });
+  sessions.append('turn/end', { reason: { kind: 'completed' } });
+  await wait(() => turns.length === 2);
+  assert.deepEqual(turns, ['лимит', null]);
 });

@@ -118,6 +118,11 @@ export class Store {
     return this.#get("SELECT clodik FROM events WHERE task = ? AND clodik IS NOT NULL AND state = 'seen' ORDER BY rowid DESC", task)?.clodik;
   }
 
+  /** Последние слова clodik, прочитал их ведущий или нет. */
+  lastClodik(task) {
+    return this.#get('SELECT clodik FROM events WHERE task = ? AND clodik IS NOT NULL ORDER BY rowid DESC', task)?.clodik;
+  }
+
   addCommand({ task, repo, folder, command, plan, question, state }) {
     const id = randomUUID().slice(0, 8);
     this.#run(

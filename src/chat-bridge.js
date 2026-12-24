@@ -6,6 +6,7 @@ import { eventIdOf } from './tasks.js';
 const TELEGRAM_REQUEST = /^tg-/;
 /** Id задачи стоит в начале и в конце вопроса: длинный вопрос Telegram получает частями. */
 const TASK_QUESTION = /^❓ Вопрос по задаче .*\(([\da-f]{8})\)$|^↩️ .*\(([\da-f]{8})\)$/m;
+const COMMAND = /^(\/\w+)(?:\s+(\S.*))?$/;
 const HOST_BUTTON = /^host:([\da-f]+):(\w+)$/;
 const MAIN_PRESET = 'dsh-agent-main';
 // Telegram гасит «печатает…» через 5 секунд.
@@ -32,6 +33,7 @@ export class ChatBridge {
   #save;
   #cwd;
   #commands;
+  #onTurn;
   #tasks;
   #show;
   #transcribe;
@@ -49,9 +51,10 @@ export class ChatBridge {
    * transcribe(звук, signal) возвращает текст голосового.
    * decide(id, ответ) принимает решение по команде на Mac, false: вопрос уже закрыт.
    * tasks: получает seenByMain(id реплики), mainReady() и ownerAnswer(id задачи, вопрос, ответ).
-   * commands: { '/имя': () => текст ответа }, работают без модели.
+   * commands: { '/имя': (параметр) => текст ответа }, работают без модели.
+   * onTurn(сбой) сообщает, чем закончился ответ: текст ошибки модели или null.
    */
-  constructor({ sessions, telegram, state, save, cwd, commands = {}, tasks, show = async () => {}, transcribe, decide = () => false, log = () => {}, retryDelayMs = 2000 }) {
+  constructor({ sessions, telegram, state, save, cwd, commands = {}, onTurn = () => {}, tasks, show = async () => {}, transcribe, decide = () => false, log = () => {}, retryDelayMs = 2000 }) {
     this.#sessions = sessions;
     this.#telegram = telegram;
     this.#questions = new OwnerQuestions(telegram);
@@ -59,6 +62,7 @@ export class ChatBridge {
     this.#save = save;
     this.#cwd = cwd;
     this.#commands = commands;
+    this.#onTurn = onTurn;
     this.#tasks = tasks;
     this.#show = show;
     this.#transcribe = transcribe;
@@ -147,12 +151,21 @@ export class ChatBridge {
     if (text === undefined) return this.#telegram.send('Понимаю текст, голосовые и картинки (JPEG, PNG, WebP, GIF).', signal);
     if (text === '/start') return this.#telegram.send('На связи. Пиши сюда или в DSH Desktop, это один разговор.', signal);
     if (text === '/status') return this.#telegram.send(this.#status(), signal);
-    if (Object.hasOwn(this.#commands, text)) return this.#telegram.send(this.#commands[text](), signal);
-    if (text === '/heal' && !this.#busy) return this.#telegram.send('Сейчас нечего прерывать.', signal);
+    if (text === '/heal' && !this.#busy) return this.#telegram.send('Сейчас нечего прерывать. Ведущего прерывает /heal с id задачи.', signal);
     // О прерванном ответе сообщит само событие turn/end.
     if (text === '/heal') return this.#sessions.cancel({ sessionId: this.#state.sessionId });
+    const [, command, argument] = COMMAND.exec(text) ?? [];
+    if (command && Object.hasOwn(this.#commands, command)) return this.#telegram.send(await this.#runCommand(command, argument), signal);
     if (await this.#answerTask(message, text, signal) || this.#questions.takeText(message)) return undefined;
     return this.#prompt(`tg-${updateId}-${message.message_id}`, [{ type: 'text', text }], signal);
+  }
+
+  async #runCommand(command, argument) {
+    try {
+      return await this.#commands[command](argument);
+    } catch (error) {
+      return `Не получилось: ${error.message}`;
+    }
   }
 
   /** Реплай на вопрос по задаче уходит в неё, минуя главного. false: это обычное сообщение. */
@@ -236,7 +249,11 @@ export class ChatBridge {
     const address = { kind: 'session', sessionId: this.#state.sessionId };
     for await (const frame of this.#sessions.follow({ address, maxMessages: PAGE_MESSAGES }, signal)) {
       if (frame.type === 'snapshot') await this.#catchUp(address, frame, signal);
-      else if (frame.type === 'event') await this.#deliver(frame.event, signal);
+      else if (frame.type === 'event') {
+        await this.#deliver(frame.event, signal);
+        const { type, data } = frame.event;
+        if (type === 'turn/end') this.#onTurn(data.reason.kind === 'error' ? data.reason.error.message : null);
+      }
     }
     throw new Error('чтение сессии закончилось');
   }

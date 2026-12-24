@@ -72,11 +72,12 @@ class FakeChannel extends EventEmitter {
 function setup(t, root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tasks-')), sessions = new FakeSessions()) {
   const channels = [];
   const shown = [];
+  const turns = [];
   const host = { ended: [], waiting: false, busy() { return this.waiting; }, taskEnded(id) { this.ended.push(id); }, async remember() {}, async otherChanges() { return this.changes ?? ''; } };
   const watcher = { left: [], busy: () => false, lines() { return this.left; }, open() { return this.left.map((line) => `w1: ${line}`); }, taskEnded() {} };
   const store = new Store(path.join(root, 'state.db'));
   const tasks = new Tasks({
-    store, sessions, root, mainSession: () => 'главный', show: async (...args) => { shown.push(args); }, host, watcher, retryDelayMs: 2,
+    store, sessions, root, mainSession: () => 'главный', show: async (...args) => { shown.push(args); }, host, watcher, retryDelayMs: 2, onTurn: (...args) => turns.push(args),
     openChannel: ({ id }) => { const channel = new FakeChannel(); channel.id = id; channels.push(channel); return channel; },
   });
   const tools = (role) => Object.fromEntries(toolsFor(role, { tasks }).map((tool) => [tool.name, tool]));
@@ -85,7 +86,7 @@ function setup(t, root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tasks-')), s
   const close = async () => { if (open) { open = false; await tasks.close(); store.close(); } };
   t.after(async () => { await close(); fs.rmSync(root, { recursive: true, force: true }); });
   return {
-    root, sessions, store, tasks, channels, shown, host, watcher, close,
+    root, sessions, store, tasks, channels, shown, turns, host, watcher, close,
     main: (name, args = {}) => main[name].execute(args, {}),
     leader: (name, args = {}, session = 'ведущий1') => leader[name].execute(args, { agent: { session: { id: session } } }),
     async begin() {
@@ -151,8 +152,12 @@ test('фоновое сообщение, остановка и отказ clodik
   assert.match(env.sessions.to('ведущий1')[2], /нет сети/);
   assert.match(env.sessions.to('главный')[0], /⚠️[^]*не поднялся/);
   env.sessions.end('ведущий1', { kind: 'error', error: { message: 'лимит модели' } });
-  await wait(() => env.sessions.to('главный').length === 2);
-  assert.match(env.sessions.to('главный')[1], /лимит модели/);
+  await wait(() => env.turns.length === 1);
+  assert.deepEqual(env.turns, [['ведущий1', 'лимит модели']]);
+  env.tasks.retry('ведущий1');
+  await wait(() => /Продолжай с того же места/.test(env.sessions.to('ведущий1').at(-1)));
+  env.tasks.retry('главный');
+  await wait(() => /^🔁/.test(env.sessions.to('главный').at(-1)));
 });
 
 test('после перезапуска задача продолжается с тем же ведущим, недоставленное доходит', async (t) => {
@@ -365,4 +370,18 @@ test('идущий ран не даёт закончить задачу успе
   await env.leader('task_finish', { ok: false, result: 'не вышло' });
   await wait(() => env.sessions.to('главный').length === 1);
   assert.match(env.sessions.to('главный')[0], /❌[^]*без присмотра: Ран dev/);
+});
+
+test('владелец прерывает ведущего и читает последние слова clodik', async (t) => {
+  const env = setup(t);
+  const task = await env.begin();
+  assert.match(env.tasks.log(task.id), /ничего не писал/);
+  await env.leader('clodik_send', { text: 'раз' });
+  env.channels[0].answer('думаю над *планом*');
+  await wait(() => env.tasks.log(task.id) === 'думаю над *планом*');
+  assert.throws(() => env.tasks.log('нет'), /Такой задачи нет/);
+  assert.deepEqual(env.tasks.leaders(), ['ведущий1']);
+  assert.match(env.tasks.heal(task.id), /релиз/);
+  await wait(() => /прервал твой ответ/.test(env.sessions.to('ведущий1').at(-1)));
+  assert.throws(() => env.tasks.heal('нет'), /активной задачи нет/);
 });

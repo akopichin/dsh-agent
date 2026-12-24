@@ -3,8 +3,10 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { AfmServe } from './src/afm-serve.js';
+import { Brain, EMPTY_BRAIN } from './src/brain.js';
 import { ChatBridge, EMPTY_CHAT } from './src/chat-bridge.js';
 import { ClodikChannel } from './src/clodik-channel.js';
+import { keepHeartbeat } from './src/heartbeat.js';
 import { fixImageLimit } from './src/image-limit.js';
 import { desktopApi } from './src/desktop-api.js';
 import { Host } from './src/host.js';
@@ -19,7 +21,7 @@ import { describe, describeTask } from './src/tools.js';
 import { Watcher } from './src/watcher.js';
 
 export const name = 'dsh-agent';
-export const inject = ['sessionController', 'workspaceRegistry', 'attachments', 'webServer'];
+export const inject = ['sessionController', 'workspaceRegistry', 'attachments', 'webServer', 'llm', 'agentDefaultModel'];
 
 const HELLO = '👋 Помощник подключён. Поздоровайся с владельцем одной строкой.';
 
@@ -44,12 +46,13 @@ function start(ctx, root, config, log) {
     cwd = path.join(os.homedir(), 'work'),
     tokenFile = path.join(secrets, 'dsh-agent-bot'),
     chatIdFile = path.join(secrets, 'dsh-agent-chatid'),
-    apiBase,
+    apiBase = 'https://api.telegram.org',
     clodik,
     serveFile = path.join(os.homedir(), '.afm/serve/host.json'),
     pollMs,
   } = config;
   const stop = new AbortController();
+  const brainFile = path.join(root, 'brain.json');
   const stateFile = path.join(root, 'chat.json');
 
   const telegram = new Telegram({ token: readSecret(tokenFile), chatId: readSecret(chatIdFile), apiBase });
@@ -84,6 +87,20 @@ function start(ctx, root, config, log) {
     pollMs,
   });
   const reports = new Reports({ store, telegram, describe: (task) => describeTask(tasks.withProgress(task)), log });
+  const brain = new Brain({
+    llm: ctx.llm,
+    current: () => ctx.agentDefaultModel.currentSelection(),
+    select: (sessionId, model) => ctx.sessionController.selectModel({ sessionId, ...model }),
+    sessions: () => [bridge.sessionId, ...tasks.leaders()].filter(Boolean),
+    retry: (sessionId) => tasks.retry(sessionId),
+    tell: (text) => telegram.send(text, stop.signal).catch((error) => { if (!stop.signal.aborted) log(`модель: ${error.message}`); }),
+    state: readJson(brainFile, EMPTY_BRAIN),
+    save: (state) => writeJson(brainFile, state),
+  });
+  const onTurn = (sessionId, failure) => {
+    if (failure === null) brain.worked(sessionId);
+    else brain.failed(sessionId, failure).catch((error) => log(`запасная модель: ${error.message}`));
+  };
   const tasks = new Tasks({
     store,
     sessions: ctx.sessionController,
@@ -92,11 +109,16 @@ function start(ctx, root, config, log) {
     show,
     host,
     watcher,
+    onTurn,
     openChannel: ({ id, cwd: folder }) => new ClodikChannel({ id, cwd: folder, root: path.join(root, 'workers'), command: clodik }),
     log,
   });
   const commands = {
     '/tasks': () => describe(tasks.list()),
+    '/brain': (model) => (model ? brain.use(model) : brain.describe()),
+    '/brain_backup': (model) => (model ? brain.setBackup(model) : brain.describe()),
+    '/heal': (task) => tasks.heal(task),
+    '/log': (task) => (task ? tasks.log(task) : 'Нужен id задачи, он есть в /tasks: /log 1a2b3c4d'),
     '/agreements': () => host.agreements(),
     '/stop': () => { tasks.paused = true; return 'Новых поручений не будет, начатое clodik доделает. Продолжить: /start_work'; },
     '/start_work': () => { tasks.paused = false; return 'Поручения снова разрешены.'; },
@@ -108,14 +130,18 @@ function start(ctx, root, config, log) {
     save: (state) => writeJson(stateFile, state),
     cwd,
     commands,
+    onTurn: (failure) => onTurn(bridge.sessionId, failure),
     tasks,
     show: showMain,
     decide: (id, key) => host.decide(id, key),
     transcribe: (audio, signal) => transcribe(audio, { model: path.join(root, 'whisper.bin'), signal }),
     log,
   });
+  const closedByOwner = keepHeartbeat({ root, telegram: { tokenFile, chatIdFile, apiBase }, unfinished: () => store.activeTasks().length, log });
   ctx.effect(() => async () => {
+    closedByOwner();
     stop.abort();
+    brain.close();
     await Promise.all([tasks.close(), host.close(), watcher.close(), reports.close()]);
     store.close();
   });
