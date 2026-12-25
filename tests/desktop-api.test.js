@@ -7,16 +7,19 @@ import { desktopApi } from '../src/desktop-api.js';
 test('решение принимается только от владельца DSH и только с заголовком', async (t) => {
   const decided = [];
   const host = { pending: () => [{ id: 'a', text: 'push?', options: [] }], decide: (...args) => decided.push(args) };
+  const answered = [];
+  const questions = { pending: () => [{ id: 'q', text: 'Разрешить bash?', options: [], custom: false }], decide: (answer) => answered.push(answer) };
   let peer = { principal: { kind: 'owner' } };
-  const handler = desktopApi(host);
+  const handler = desktopApi(host, questions);
   const server = http.createServer((request, response) => handler(request, response, peer));
   await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
   t.after(() => { server.closeAllConnections(); server.close(); });
   const send = (body, headers = { 'x-dsh-agent': '1' }) => fetch(`http://127.0.0.1:${server.address().port}/`, { method: 'POST', headers, body });
 
   const answer = await send('{"decide":{"id":"a","key":"once"}}');
-  assert.deepEqual(await answer.json(), { pending: host.pending() });
+  assert.deepEqual(await answer.json(), { pending: [...questions.pending(), ...host.pending()] });
   assert.deepEqual(decided, [['a', 'once']]);
+  assert.deepEqual(answered, [{ id: 'a', key: 'once' }]);
   assert.equal((await send('{"decide":{"id":"a","key":"once"}}', {})).status, 403);
   peer = { principal: { kind: 'guest' } };
   assert.equal((await send('{}')).status, 403);

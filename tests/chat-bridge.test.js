@@ -482,3 +482,38 @@ test('разрешение для Codex спрашивается в Telegram с 
   telegram.press(3, '', telegram.buttons, 1);
   assert.equal(await decision, 'rejected');
 });
+
+test('вопросы и разрешения Codex видны в Desktop, и ответить можно там', async (t) => {
+  const { bridge, telegram } = setup(t);
+  const command = `echo ${'х'.repeat(12_000)}`;
+  const call = { type: 'assistant/message', data: { message: { content: [{ type: 'tool-call', id: 'c1', arguments: command }] } } };
+  const agent = { session: { id: 'codex', snapshotEvents: () => [call] } };
+  const never = () => new Promise(() => {});
+  const { questions } = bridge;
+
+  const allowed = bridge.approve({ agent, toolName: 'bash', callId: 'c1' }, never);
+  await wait(() => telegram.sent.length === 1);
+  const [approval] = questions.pending();
+  // С телефона длинное не разрешить, а в Desktop оно видно целиком.
+  assert.deepEqual(telegram.buttons.map(({ label }) => label), ['Отклонить']);
+  assert.ok(approval.text.includes('№3 Codex') && approval.text.includes(command));
+  assert.equal(approval.custom, false);
+  questions.decide({ id: approval.id, text: 'да' });
+  questions.decide({ id: approval.id, key: 'Чего-то ещё' });
+  assert.equal(questions.pending().length, 1);
+  questions.decide({ id: approval.id, key: 'Разрешить один раз' });
+  assert.equal(await allowed, 'allowed-once');
+
+  const hidden = bridge.approve({ agent, toolName: 'bash', callId: 'нет' }, never);
+  await wait(() => questions.pending().length === 1);
+  assert.deepEqual(questions.pending()[0].options.map(({ key }) => key), ['Отклонить']);
+  questions.decide({ id: questions.pending()[0].id, key: 'Отклонить' });
+  assert.equal(await hidden, 'rejected');
+
+  const answer = bridge.answer({ agent, questions: [{ id: 'a', question: 'Какая ветка?', options: [{ label: 'main' }] }] }, never);
+  await wait(() => questions.pending().length === 1);
+  assert.equal(questions.pending()[0].custom, true);
+  questions.decide({ id: questions.pending()[0].id, text: 'dev' });
+  assert.deepEqual(await answer, { answers: [{ id: 'a', selected: [], custom: 'dev' }] });
+  await wait(() => questions.pending().length === 0);
+});

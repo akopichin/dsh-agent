@@ -9,7 +9,7 @@ const DETAILS_LIMIT = 10_000;
 /** Вопросы агента владельцу. Ответить можно в Telegram или в Desktop, засчитывается первый ответ. */
 export class OwnerQuestions {
   #telegram;
-  /** Открытые вопросы: id → { kind, options, answer(value), sentAt }. */
+  /** Открытые вопросы: id → { kind, text, options, answer(value), sentAt }. text видит Desktop. */
   #open = new Map();
   #closed = new AbortController();
 
@@ -30,14 +30,15 @@ export class OwnerQuestions {
   approve(request, next, author) {
     const details = toolArguments(request);
     const shown = details !== '' && details.length <= DETAILS_LIMIT;
-    const text = [
-      `🔐 ${author ? `${author}. ` : ''}Разрешить ${request.toolName}?`,
-      request.reason,
-      shown ? details : 'Здесь не могу показать, что именно будет сделано. Разрешить можно только в Desktop.',
-    ].filter(Boolean).join('\n\n');
+    const compose = (what) => [`🔐 ${author ? `${author}. ` : ''}Разрешить ${request.toolName}?`, request.reason, what].filter(Boolean).join('\n\n');
+    const text = compose(shown ? details : 'Здесь не могу показать, что именно будет сделано. Разрешить можно только в Desktop.');
+    // В Desktop длинное видно целиком. Чего не видно и там, разрешить можно только в разговоре самого агента.
+    const desktop = details === ''
+      ? { text: compose('Что именно будет сделано, видно только в разговоре этого агента. Разрешить можно там.'), options: [REJECT] }
+      : { text: compose(details), options: [ALLOW, REJECT] };
     const options = shown ? [ALLOW, REJECT] : [REJECT];
     return this.#either(request, next, async (signal) => {
-      const { option } = await this.#ask({ kind: 'approval', text, options, plain: true }, signal);
+      const { option } = await this.#ask({ kind: 'approval', text, options, desktop, plain: true }, signal);
       return option === ALLOW ? 'allowed-once' : 'rejected';
     });
   }
@@ -60,6 +61,20 @@ export class OwnerQuestions {
     const question = [...this.#open.values()].find(({ kind, sentAt }) => kind === 'question' && date > sentAt);
     question?.answer({ text });
     return question !== undefined;
+  }
+
+  /** Для Desktop: [{ id, text, options, custom }]. custom: можно ответить своим текстом. */
+  pending() {
+    return [...this.#open].map(([id, { kind, text, desktop }]) => ({
+      id, text, options: desktop.map((label) => ({ key: label, label })), custom: kind === 'question',
+    }));
+  }
+
+  /** Ответ из Desktop: key кнопки или свой text. Закрытый вопрос и чужой ответ ничего не меняют. */
+  decide({ id, key, text }) {
+    const question = this.#open.get(id);
+    if (question?.desktop.includes(key)) question.answer({ option: key });
+    else if (question?.kind === 'question' && text) question.answer({ text });
   }
 
   /** Нажатая кнопка. closed: вопрос уже закрыт, например перезапуском. */
@@ -92,9 +107,9 @@ export class OwnerQuestions {
     }
   }
 
-  async #ask({ kind, text, options, plain = false }, signal) {
+  async #ask({ kind, text, options, desktop = { text, options }, plain = false }, signal) {
     const id = randomUUID();
-    const question = { kind, options, sentAt: Infinity };
+    const question = { kind, text: desktop.text, options, desktop: desktop.options, sentAt: Infinity };
     const reply = new Promise((resolve, reject) => {
       question.answer = resolve;
       this.#open.set(id, question);

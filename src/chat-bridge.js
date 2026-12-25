@@ -100,6 +100,11 @@ export class ChatBridge {
     }
   }
 
+  /** Вопросы всех агентов, на которые можно ответить и в Desktop. */
+  get questions() {
+    return this.#questions;
+  }
+
   get sessionId() {
     return this.#state.sessionId;
   }

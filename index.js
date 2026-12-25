@@ -166,7 +166,7 @@ function start(ctx, root, config, log) {
     store.close();
   });
   ctx.effect(() => fixImageLimit(ctx.attachments));
-  ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/dsh-agent/api', handler: desktopApi(host) }));
+  ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/dsh-agent/api', handler: desktopApi(host, bridge.questions) }));
   ctx.provide('dshAgent', { tasks, host, watcher, reports, mailbox });
   guardCodex(ctx, (sessionId) => tasks.isCodex(sessionId));
   // Впереди Desktop: он забирает запрос себе и дальше не передаёт.
