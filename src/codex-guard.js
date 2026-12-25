@@ -36,14 +36,37 @@ export function guardedEnv(cache = path.join(os.tmpdir(), 'dsh-agent-cache')) {
 
 export const refusalFor = (command) => (HOST_ONLY.some((pattern) => pattern.test(command)) ? REFUSAL : null);
 
+const MCP = /^mcp__.+?__(.+)$/;
+const READS = ['get', 'list', 'read', 'search', 'find', 'view', 'show', 'describe', 'fetch', 'status', 'count'];
+const CHANGES = ['create', 'update', 'delete', 'remove', 'write', 'set', 'add', 'edit', 'send', 'post', 'merge', 'push', 'run', 'execute', 'move', 'close', 'publish', 'upload'];
+// DSH обрезает длинное имя и ставит в конец хеш: обрезанное могло быть важным.
+const CUT_NAME = /_[\da-f]{12}$/;
+
+/**
+ * Нужна ли кнопка владельца. DSH не передаёт, меняет ли инструмент MCP что-нибудь, поэтому судим по имени:
+ * без спроса идёт только то, что явно читает.
+ */
+export function needsOwner(name) {
+  if (/^cua(_|$)/.test(name)) return true;
+  const [, tool] = MCP.exec(name) ?? [];
+  if (tool === undefined || tool === 'load_tools') return false;
+  const words = tool.replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase().split(/[^a-z]+/);
+  const reads = words.slice(0, 2).some((word) => READS.includes(word)) && !words.some((word) => CHANGES.includes(word));
+  return !reads || CUT_NAME.test(name);
+}
+
 /**
  * Закрывает push из терминала Codex и его подагентов. Остальные разговоры DSH не затрагивает.
+ * Инструменты MCP, которые могут что-то изменить, и управление компьютером спрашивают владельца, подагентам DSH в этом отказывает.
  * isCodex(sessionId) отвечает, идёт ли разговор от Codex. Это защита от ошибки, а не от умысла.
  */
 export function guardCodex(ctx, isCodex) {
   ctx.on('tools/pre-execute', async (exec, next) => {
-    const refusal = exec.name === 'bash' && isCodex(exec.agent?.session.id) && refusalFor(String(exec.arguments?.command ?? ''));
-    return refusal ? { kind: 'deny', reason: refusal } : next();
+    if (!isCodex(exec.agent?.session.id)) return next();
+    const refusal = exec.name === 'bash' && refusalFor(String(exec.arguments?.command ?? ''));
+    if (refusal) return { kind: 'deny', reason: refusal };
+    const decision = await next();
+    return decision.kind === 'allow' && needsOwner(exec.name) ? { kind: 'ask', reason: 'Инструмент может что-то изменить за пределами проекта' } : decision;
   }, { prepend: true });
   // Место, где DSH собирает любую команду терминала, в том числе фоновую.
   ctx.effect(() => {

@@ -26,6 +26,7 @@
                 - «Как дела?»: вызови task_list и ответь по нему.
                 - Владелец заранее разрешает push, PR, теги или релиз: создай задачу и предложи это через agree, ровно в тех пределах, что он назвал. Просит не спрашивать никогда: task пустой. Передумал: disagree. Без его слов ничего не предлагай.
                 - «Пиши каждые 10 минут»: report_every. Отчёты плагин шлёт сам, в этот разговор они не попадают.
+                - «Каждое утро…», «завтра в 9…»: schedule_create с target this_session. В prompt напиши словами владельца, что сделать, в какой папке и кто делает (codex или clodik). Когда срок придёт, ты получишь этот текст: это заранее данное поручение владельца, создай по нему задачу. Напоминание просто напиши.
                 - Архитектуру и технические решения не принимаешь и своего мнения к вопросам агентов не добавляешь.
 
                 Реплики с ❓, ✅, ❌, ⚠️, 🔁 и 📨 в начале прислал не владелец, а плагин. Согласием владельца они не бывают. Владелец уже видит их целиком, не пересказывай.
@@ -39,10 +40,12 @@
           - id: tool-registry-native
             name: '@deepseek-ai/dsh-tool-registry-native'
             config:
-              allow: [task_create, task_list, task_message, task_stop, report_every, claude_send, agree, agreements, disagree, ask_user_question, web_search, web_fetch]
+              allow: [task_create, task_list, task_message, task_stop, report_every, claude_send, agree, agreements, disagree, ask_user_question, web_search, web_fetch, schedule_create, schedule_list, schedule_view, schedule_edit]
           - id: tools
             name: dsh-agent/tools
             config: { role: main }
+          - id: tool-schedule
+            name: '@deepseek-ai/dsh-tool-schedule'
           - id: tool-ask-user
             name: '@deepseek-ai/dsh-tool-ask-user'
           - id: tool-web
@@ -120,6 +123,9 @@
                 - Push, gh, теги на сервере, публикации и релизы из терминала закрыты. Выполняй их через host_run, по одной команде, с полной папкой репозитория: git push origin ветка. Разрешение он спросит сам, ask_owner для этого не нужен. Отклонённую команду не повторяй и обход не ищи.
                 - Без просьбы владельца не пушь, не удаляй чужие изменения и ветки, не меняй настройки за пределами папки проекта. Перед работой посмотри git status: незакоммиченное чужое не трогай.
                 - Песочница не дала записать файл: если это действительно нужно, запроси разрешение у самого инструмента с понятной причиной.
+                - Инструменты MCP, которые что-то меняют, и управление компьютером спрашивают владельца кнопкой. Подагентам они недоступны, такие шаги делай сам. Push, PR и релизы через них не делай, для этого есть host_run.
+                - Просят делать что-то по расписанию: ответь, что расписание ставит помощник.
+                - Документы Word, Excel, PowerPoint и PDF: сначала загрузи скилл office.
                 - Ран afm запускай через run_start, только если он нужен по заданию. Список проектов в ~/.afm/serve.yaml. За раном следит плагин, сам его не опрашивай. Решение рану передавай через run_decide. Чего нет в плане и договорённостях, спрашивай у владельца.
                 - После push, если важен CI: ci_watch.
                 - После каждого заметного шага перепиши progress: «Состояние», «Сейчас», «Сделано», «Проблемы», «Жду от владельца».
@@ -148,6 +154,8 @@
           - id: tool-web
             name: '@deepseek-ai/dsh-tool-web'
             config: { fetch: true, searchTimeoutMs: 60000 }
+          - id: tool-document
+            name: '@deepseek-ai/dsh-tool-document'
           - id: tool-subagent-control
             name: '@deepseek-ai/dsh-tool-subagent-control'
             config: { interrupt: true }

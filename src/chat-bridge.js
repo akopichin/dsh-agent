@@ -113,7 +113,9 @@ export class ChatBridge {
 
   /** Агент задал вопрос. */
   answer(request, next) {
-    return this.#owns(request) ? this.#pauseTyping(this.#questions.answer(request, next)) : next();
+    if (this.#owns(request)) return this.#pauseTyping(this.#questions.answer(request, next));
+    const task = this.#tasks?.ofSession(request.agent?.session.id);
+    return task ? this.#questions.answer(request, next, agentName(task)) : next();
   }
 
   #owns({ agent }) {

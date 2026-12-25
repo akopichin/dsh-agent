@@ -6,7 +6,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 
 import { Background } from '../src/background.js';
-import { guardCodex, guardedEnv, refusalFor } from '../src/codex-guard.js';
+import { guardCodex, guardedEnv, needsOwner, refusalFor } from '../src/codex-guard.js';
 
 test('push, gh и публикации из терминала отклоняются, обычная работа нет', () => {
   for (const command of ['git push origin main', 'cd x && git -C . push', 'sh -c "git push"', 'gh pr merge 5', 'make release-minor main', 'npm publish', 'docker push a/b']) {
@@ -45,6 +45,8 @@ test('ограничения получают только Codex и его по�
   assert.equal((await decide('codex', 'git push')).kind, 'deny');
   assert.equal((await decide('codex', 'git push', 'host_run')).kind, 'allow');
   assert.equal((await decide('мой разговор', 'git push')).kind, 'allow');
+  assert.equal((await decide('codex', '', 'mcp__github__create_issue')).kind, 'ask');
+  assert.equal((await decide('мой разговор', '', 'mcp__github__create_issue')).kind, 'allow');
   assert.equal(shell.resolve({ command: 'x', dshEnv: { DSH_SESSION_ID: 'codex' } }).env.GIT_TERMINAL_PROMPT, '0');
   assert.equal(shell.resolve({ command: 'x', dshEnv: { DSH_SESSION_ID: 'другой' } }).env, undefined);
   assert.equal(shell.resolve({ command: 'x' }).env, undefined);
@@ -68,4 +70,9 @@ test('фоновая работа считается и останавливае
   assert.deepEqual(background.count('codex'), { helpers: 1, commands: 1 });
   background.stop('codex');
   assert.deepEqual(stopped, ['п1', 'j1']);
+});
+
+test('без кнопки идёт только явное чтение', () => {
+  for (const name of ['bash', 'edit', 'mcp__github__get_issue', 'mcp__github__github_list_prs', 'mcp__docs__searchPages', 'mcp__x__load_tools']) assert.equal(needsOwner(name), false, name);
+  for (const name of ['cua', 'cua_run_code', 'mcp__github__merge_pull_request', 'mcp__db__query', 'mcp__browser__click', 'mcp__x__get_and_delete', 'mcp__x__findAndUpdate', 'mcp__long__get_something_0123456789ab']) assert.equal(needsOwner(name), true, name);
 });

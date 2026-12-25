@@ -322,7 +322,7 @@ test('у обеих ролей только перечисленные инст�
   const patch = fs.readFileSync(new URL('../cordis.patch.yml', import.meta.url), 'utf8');
   const allowed = [...patch.matchAll(/allow: \[(.*)\]/g)].map(([, names]) => names.split(', '));
   const own = (role) => toolsFor(role, {}).map(({ name }) => name);
-  assert.deepEqual(allowed, [[...own('main'), 'ask_user_question', 'web_search', 'web_fetch'], own('leader')]);
+  assert.deepEqual(allowed, [[...own('main'), 'ask_user_question', 'web_search', 'web_fetch', 'schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit'], own('leader')]);
 });
 
 test('команда на Mac: ведущий ждёт её, итог сверяется, договорённость предлагает главный', async (t) => {

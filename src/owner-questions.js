@@ -43,12 +43,12 @@ export class OwnerQuestions {
   }
 
   /** Вопросы задаются по одному. Ответ: кнопка или свой текст. */
-  answer(request, next) {
+  answer(request, next, author) {
     return this.#either(request, next, async (signal) => {
       const answers = [];
       for (const { id, intent, options = [], ...question } of request.questions) {
         const kind = intent?.kind === 'approval' ? 'approval' : 'question';
-        const reply = await this.#ask({ kind, text: questionText(question, options), options: options.map(({ label }) => label) }, signal);
+        const reply = await this.#ask({ kind, text: questionText(question, options, author), options: options.map(({ label }) => label) }, signal);
         answers.push(reply.option === undefined ? { id, selected: [], custom: reply.text } : { id, selected: [reply.option] });
       }
       return { answers };
@@ -119,9 +119,9 @@ export class OwnerQuestions {
   }
 }
 
-function questionText({ question, detail }, options) {
+function questionText({ question, detail }, options, author) {
   const described = options.filter(({ description }) => description).map(({ label, description }) => `• **${label}**: ${description}`);
-  return [`❓ ${question}`, detail, described.join('\n'), 'Нажми кнопку или ответь текстом.'].filter(Boolean).join('\n\n');
+  return [`❓ ${author ? `${author}: ` : ''}${question}`, detail, described.join('\n'), 'Нажми кнопку или ответь текстом.'].filter(Boolean).join('\n\n');
 }
 
 /** Что именно агент собирается сделать: аргументы вызова из журнала сессии. */
