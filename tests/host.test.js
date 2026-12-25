@@ -42,7 +42,7 @@ function setup(t, { timeoutMs } = {}) {
   };
   env.close = async () => { await env.host.close(); env.store.close(); };
   env.open();
-  env.task = env.store.createTask({ title: 'проба', cwd: repo }, 'дело');
+  env.task = env.store.createTask({ title: 'проба', cwd: repo, worker: 'codex' }, 'дело');
   env.remote = (ref) => execFileSync('git', ['ls-remote', path.join(root, 'origin.git'), ref], { encoding: 'utf8' }).split('\t')[0];
   env.run = (command) => env.host.run(env.task, { repo, command });
   env.press = (index, key) => env.host.decide(env.asked[index].buttons[0].data.split(':')[1], key);
@@ -103,7 +103,7 @@ test('«до конца задачи» действует на ветки это
   await wait(() => env.replies.length === 2);
   assert.equal(env.remote('refs/heads/feat'), second);
   assert.match(await env.run('git push origin feat:main'), /Нужно разрешение/);
-  const other = env.store.createTask({ title: 'другая', cwd: env.repo }, 'x');
+  const other = env.store.createTask({ title: 'другая', cwd: env.repo, worker: 'codex' }, 'x');
   assert.match(await env.host.run(other, { repo: env.repo, command: 'git push origin feat' }), /Нужно разрешение/);
   env.host.taskEnded(env.task.id);
   assert.equal(env.store.grantsIn('active').length, 0);

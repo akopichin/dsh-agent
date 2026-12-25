@@ -25,8 +25,15 @@ const SCHEMA = `
   CREATE TABLE IF NOT EXISTS flags (name TEXT PRIMARY KEY);
 `;
 
+/** Реплика владельца, написанная агенту напрямую: ответ на неё сразу уходит владельцу. */
+const DIRECT = 'direct-';
+export const isDirect = (eventId) => eventId.startsWith(DIRECT);
+
+// number: короткий номер, по которому владелец обращается к агенту.
+const TASKS = 'SELECT rowid AS number, * FROM tasks';
+
 /**
- * Задачи и реплики для главного (main) и ведущих (leader).
+ * Задачи и реплики для главного (main) и ведущих (leader). Задачу ведёт сам Codex (worker: codex) или ведущий вместе с clodik.
  * Состояния реплики: new, sent (лежит в очереди сессии DSH), seen (сессия взяла её в работу).
  * Состояния команды для Mac: waiting (ждёт кнопки), running, done, failed, rejected, unclear (сбой посреди выполнения).
  * Договорённость: waiting, active, closed. task пуст у постоянной, command задан у «всегда разрешать такую».
@@ -40,14 +47,17 @@ export class Store {
     // Прежний DSH мог ещё не закрыться.
     this.#db.exec('PRAGMA busy_timeout = 5000');
     this.#db.exec(SCHEMA);
+    // Задачи прежних версий все вёл clodik.
+    const known = this.#all('PRAGMA table_info(tasks)').some(({ name }) => name === 'worker');
+    if (!known) this.#db.exec("ALTER TABLE tasks ADD COLUMN worker TEXT NOT NULL DEFAULT 'clodik'");
   }
 
   /** Задача и её первое поручение появляются вместе: сбой не оставит задачу без дела. */
-  createTask({ title, cwd }, instructions) {
+  createTask({ title, cwd, worker }, instructions) {
     const id = randomUUID().slice(0, 8);
     this.#db.exec('BEGIN');
     try {
-      this.#run('INSERT INTO tasks (id, title, cwd) VALUES (?, ?, ?)', id, title, cwd);
+      this.#run('INSERT INTO tasks (id, title, cwd, worker) VALUES (?, ?, ?, ?)', id, title, cwd, worker);
       this.addEvent(id, 'leader', instructions);
       this.#db.exec('COMMIT');
     } catch (error) {
@@ -58,19 +68,23 @@ export class Store {
   }
 
   task(id) {
-    return this.#get('SELECT * FROM tasks WHERE id = ?', id);
+    return this.#get(`${TASKS} WHERE id = ?`, id);
+  }
+
+  taskByNumber(number) {
+    return this.#get(`${TASKS} WHERE rowid = ?`, number);
   }
 
   taskOfLeader(sessionId) {
-    return this.#get('SELECT * FROM tasks WHERE leader = ?', sessionId);
+    return this.#get(`${TASKS} WHERE leader = ?`, sessionId);
   }
 
   activeTasks() {
-    return this.#all("SELECT * FROM tasks WHERE status = 'active' ORDER BY rowid");
+    return this.#all(`${TASKS} WHERE status = 'active' ORDER BY rowid`);
   }
 
   recentTasks() {
-    return this.#all("SELECT * FROM tasks ORDER BY status = 'active' DESC, rowid DESC LIMIT 10");
+    return this.#all(`${TASKS} ORDER BY status = 'active' DESC, rowid DESC LIMIT 10`);
   }
 
   setLeader(id, sessionId) {
@@ -89,6 +103,17 @@ export class Store {
 
   addEvent(task, target, text, clodik = null) {
     this.#run('INSERT INTO events (id, task, target, text, clodik) VALUES (?, ?, ?, ?, ?)', randomUUID(), task, target, text, clodik);
+  }
+
+  addDirect(task, text) {
+    this.#run("INSERT INTO events (id, task, target, text) VALUES (?, ?, 'leader', ?)", `${DIRECT}${randomUUID()}`, task, text);
+  }
+
+  /** Прерывание могло выбросить то, что ведущий ещё не прочитал. Новый id нужен, потому что повтор старого DSH отбрасывает. */
+  resendUnseen(task) {
+    for (const { id } of this.#all("SELECT id FROM events WHERE task = ? AND target = 'leader' AND state = 'sent'", task)) {
+      this.#run("UPDATE events SET id = ?, state = 'new' WHERE id = ?", `${isDirect(id) ? DIRECT : ''}${randomUUID()}`, id);
+    }
   }
 
   newEvents() {

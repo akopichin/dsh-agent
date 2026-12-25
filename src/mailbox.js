@@ -39,10 +39,11 @@ export class Mailbox {
     const file = path.join(this.#folder, 'to-claude', `${Date.now()}-${process.hrtime.bigint()}`);
     fs.writeFileSync(`${file}.new`, text);
     fs.renameSync(`${file}.new`, `${file}.txt`);
-    return this.#listening() ? '📨 Передал Claude.' : '📨 Положил Claude в ящик, но сейчас он не слушает. Прочитает, когда вернётся.';
+    return this.listening ? '📨 Передал Claude.' : '📨 Положил Claude в ящик, но сейчас он не слушает. Прочитает, когда вернётся.';
   }
 
-  #listening() {
+  /** Ждёт ли Claude сообщений прямо сейчас. */
+  get listening() {
     const { mtimeMs = 0 } = fs.statSync(path.join(this.#folder, 'listening'), { throwIfNoEntry: false }) ?? {};
     return Date.now() - mtimeMs < LISTENING_MS;
   }

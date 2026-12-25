@@ -57,7 +57,7 @@ function setup(t) {
     now: () => env.now,
   });
   env.watcher = env.make();
-  env.task = store.createTask({ title: 'релиз', cwd: '/p' }, 'делай');
+  env.task = store.createTask({ title: 'релиз', cwd: '/p', worker: 'codex' }, 'делай');
   env.last = () => env.told.at(-1)?.[1];
   return env;
 }
@@ -104,7 +104,7 @@ test('ответы рану берут фазу и ревизию из его с
   await watcher.decide(task, { run: 'r1', action: 'b:plan', decision: 'approve', text: '' });
   assert.equal(serve.named('afm_stage_decide')[0].expected_revision, 'v2');
 
-  const other = store.createTask({ title: 'чужая', cwd: '/p' }, 'x');
+  const other = store.createTask({ title: 'чужая', cwd: '/p', worker: 'codex' }, 'x');
   await assert.rejects(watcher.decide(other, { run: 'r1', action: 'b:plan', decision: 'approve', text: '' }), /не следит/);
   await assert.rejects(watcher.stopRun(other, 'r1'), /не следит/);
 });
@@ -377,7 +377,7 @@ test('ответ рану, данный во время проверки, не �
 
 test('отказ Telegram по одному отчёту не держит другие', async (t) => {
   const { store, task } = setup(t);
-  const other = store.createTask({ title: 'вторая', cwd: '/p' }, 'x');
+  const other = store.createTask({ title: 'вторая', cwd: '/p', worker: 'codex' }, 'x');
   const sent = [];
   let now = 0;
   const send = async (text) => { if (/релиз/.test(text)) throw new Error('400'); sent.push(text); };

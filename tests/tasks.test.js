@@ -3,11 +3,12 @@ import { EventEmitter, on } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 
 import { Store } from '../src/store.js';
 import { Tasks } from '../src/tasks.js';
-import { toolsFor } from '../src/tools.js';
+import { describeAgents, toolsFor } from '../src/tools.js';
 
 const wait = async (check) => { while (!check()) await new Promise((resolve) => { setTimeout(resolve, 2); }); };
 
@@ -28,6 +29,8 @@ class FakeSessions extends EventEmitter {
     this.prompts.push({ sessionId, requestId, mode, text: content[0].text });
     if (!this.parked) this.emit('event', sessionId, { type: 'user/message', data: { source: { kind: 'user', rpcId: requestId } } });
   }
+
+  say(sessionId, text) { this.emit('event', sessionId, { type: 'assistant/message', data: { message: { content: [{ type: 'text', text }] } } }); }
 
   end(sessionId, reason) { this.emit('event', sessionId, { type: 'turn/end', data: { reason } }); }
 
@@ -75,8 +78,13 @@ function setup(t, root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tasks-')), s
   const turns = [];
   const host = { ended: [], waiting: false, busy() { return this.waiting; }, taskEnded(id) { this.ended.push(id); }, async remember() {}, async otherChanges() { return this.changes ?? ''; } };
   const watcher = { left: [], busy: () => false, lines() { return this.left; }, open() { return this.left.map((line) => `w1: ${line}`); }, taskEnded() {} };
+  const background = { working: false, stopped: [], busy() { return this.working; }, count() { return { helpers: this.working ? 1 : 0, commands: 0 }; }, stop(id) { this.stopped.push(id); }, rootOf: (id) => id.replace(/^под-/, '') };
+  const owner = [];
+  const restricted = [];
+  const restrict = async (id) => { if (sessions.noRights) throw new Error('нет службы прав'); restricted.push(id); };
   const store = new Store(path.join(root, 'state.db'));
   const tasks = new Tasks({
+    background, restrict, toOwner: async (text) => { owner.push(text); },
     store, sessions, root, mainSession: () => 'главный', show: async (...args) => { shown.push(args); }, host, watcher, retryDelayMs: 2, onEvent: (sessionId, { type, data }) => { if (type === 'turn/end') turns.push([sessionId, data.reason.kind]); },
     openChannel: ({ id }) => { const channel = new FakeChannel(); channel.id = id; channels.push(channel); return channel; },
   });
@@ -86,11 +94,11 @@ function setup(t, root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tasks-')), s
   const close = async () => { if (open) { open = false; await tasks.close(); store.close(); } };
   t.after(async () => { await close(); fs.rmSync(root, { recursive: true, force: true }); });
   return {
-    root, sessions, store, tasks, channels, shown, turns, host, watcher, close,
+    root, sessions, store, tasks, channels, background, owner, restricted, shown, turns, host, watcher, close,
     main: (name, args = {}) => main[name].execute(args, {}),
     leader: (name, args = {}, session = 'ведущий1') => leader[name].execute(args, { agent: { session: { id: session } } }),
-    async begin() {
-      await main.task_create.execute({ title: 'релиз', cwd: root, instructions: 'доведи 4.0.0' }, {});
+    async begin(worker = 'clodik') {
+      await main.task_create.execute({ title: 'релиз', cwd: root, instructions: 'доведи 4.0.0', worker }, {});
       await wait(() => sessions.to('ведущий1').length === 1);
       return store.activeTasks()[0];
     },
@@ -183,8 +191,8 @@ test('после перезапуска задача продолжается с
 test('недоступная сессия не держит остальных', async (t) => {
   const env = setup(t);
   env.sessions.failing.add('ведущий1');
-  await env.main('task_create', { title: 'первая', cwd: env.root, instructions: 'а' });
-  await env.main('task_create', { title: 'вторая', cwd: env.root, instructions: 'б' });
+  await env.main('task_create', { title: 'первая', cwd: env.root, instructions: 'а', worker: 'clodik' });
+  await env.main('task_create', { title: 'вторая', cwd: env.root, instructions: 'б', worker: 'clodik' });
   await wait(() => env.sessions.to('ведущий2').length === 1);
   env.sessions.failing.clear();
   await wait(() => env.sessions.to('ведущий1').length === 1);
@@ -195,7 +203,7 @@ test('остановка задачи и запрет новых поручен�
   const task = await env.begin();
   env.tasks.paused = true;
   await assert.rejects(env.leader('clodik_send', { text: 'раз' }), /\/start_work/);
-  await assert.rejects(env.main('task_create', { title: 'x', cwd: env.root, instructions: 'y' }), /\/start_work/);
+  await assert.rejects(env.main('task_create', { title: 'x', cwd: env.root, instructions: 'y', worker: 'clodik' }), /\/start_work/);
   await env.main('task_stop', { task: task.id });
   assert.deepEqual(env.sessions.cancelled, ['ведущий1']);
   assert.equal(env.channels[0].closed, true);
@@ -205,7 +213,7 @@ test('остановка задачи и запрет новых поручен�
 test('ошибочные параметры объясняются модели', async (t) => {
   const env = setup(t);
   await assert.rejects(env.main('task_create', { title: 'x' }), /cwd, instructions/);
-  await assert.rejects(env.main('task_create', { title: 'x', cwd: '/нет/такой', instructions: 'y' }), /Нет папки/);
+  await assert.rejects(env.main('task_create', { title: 'x', cwd: '/нет/такой', instructions: 'y', worker: 'clodik' }), /Нет папки/);
   await assert.rejects(env.leader('progress', { text: 'x' }, 'чужая'), /активной задачи нет/);
 });
 
@@ -385,4 +393,119 @@ test('владелец прерывает ведущего и читает по�
   assert.match(env.tasks.heal(task.id), /релиз/);
   await wait(() => /прервал твой ответ/.test(env.sessions.to('ведущий1').at(-1)));
   assert.throws(() => env.tasks.heal('нет'), /активной задачи нет/);
+});
+
+test('Codex работает сам, с ограниченными правами и без clodik', async (t) => {
+  const env = setup(t);
+  const task = await env.begin('codex');
+  assert.equal(env.sessions.preset, 'dsh-agent-codex');
+  assert.deepEqual(env.restricted, ['ведущий1']);
+  assert.equal(env.channels.length, 0);
+  assert.equal(env.sessions.prompts[0].mode, 'steer');
+  assert.ok(env.tasks.isCodex('под-ведущий1'));
+  assert.ok(!env.tasks.isCodex('главный') && !env.tasks.isCodex(undefined));
+
+  const codex = Object.fromEntries(toolsFor('codex', { tasks: env.tasks, host: env.host, watcher: env.watcher }).map((tool) => [tool.name, tool]));
+  assert.ok(codex.host_run && !codex.clodik_send);
+  const session = { agent: { session: { id: 'ведущий1' } } };
+  await codex.ask_owner.execute({ text: 'Какой вариант?' }, session);
+  await wait(() => env.sessions.to('главный').length === 1);
+  assert.doesNotMatch(env.sessions.to('главный')[0], /Слова clodik/);
+  assert.match(await env.tasks.ownerAnswer(task.id, 'Какой вариант?', 'первый'), /№1 Codex/);
+  await wait(() => env.sessions.to('ведущий1').length === 2);
+  assert.match(env.sessions.to('ведущий1')[1], /дословно\][^]*Какой вариант\?[^]*первый/);
+
+  await codex.task_finish.execute({ ok: true, result: 'готово' }, session);
+  assert.deepEqual(env.background.stopped, ['ведущий1']);
+  assert.ok(env.tasks.isCodex('ведущий1'), 'после задачи ограничения остаются');
+});
+
+test('без ограничения прав Codex не начинает', async (t) => {
+  const env = setup(t);
+  env.sessions.noRights = true;
+  await env.main('task_create', { title: 'x', cwd: env.root, instructions: 'y', worker: 'codex' });
+  await wait(() => env.sessions.to('главный').length === 1);
+  assert.match(env.sessions.to('главный')[0], /❌[^]*нет службы прав/);
+  assert.deepEqual(env.sessions.to('ведущий1'), []);
+  assert.equal(env.sessions.created, 1);
+});
+
+test('прямое сообщение Codex: владелец видит первые и последние слова ответа, остальное нет', async (t) => {
+  const env = setup(t);
+  await env.begin('codex');
+  env.sessions.say('ведущий1', 'читаю код');
+  assert.match(await env.tasks.tell(1, 'как там?'), /Передал: №1 Codex «релиз»/);
+  await wait(() => env.sessions.to('ведущий1').length === 2);
+  assert.match(env.sessions.to('ведущий1')[1], /напрямую, дословно\]\n\nкак там\?/);
+  for (const text of ['нормально', 'правлю', 'всё проверил']) env.sessions.say('ведущий1', text);
+  env.sessions.end('ведущий1', { kind: 'completed' });
+  await wait(() => env.owner.length === 2);
+  assert.match(env.owner[0], /^🤖 №1 Codex «релиз»\n\nнормально\n\n↩️ .*\(№1\)$/);
+  assert.match(env.owner[1], /всё проверил/);
+  env.sessions.say('ведущий1', 'ещё');
+  env.sessions.end('ведущий1', { kind: 'completed' });
+  await wait(() => env.tasks.log('1') === 'ещё');
+  assert.equal(env.owner.length, 2);
+  await assert.rejects(env.tasks.tell(7, 'эй'), /№7 сейчас не работает/);
+  assert.match(await env.tasks.tell(1), /только создана[^]*\/1 текст/);
+});
+
+test('прямое сообщение clodik: ответ приходит и ведущему, и владельцу', async (t) => {
+  const env = setup(t);
+  await env.begin();
+  await env.tasks.tell(1, 'как там?');
+  assert.match(env.channels[0].asked[0], /напрямую, дословно\]\n\nкак там\?/);
+  env.channels[0].answer('почти');
+  await wait(() => env.owner.length === 1 && env.sessions.to('ведущий1').length === 3);
+  assert.match(env.owner[0], /№1 clodik «релиз»\n\nпочти/);
+  assert.match(env.sessions.to('ведущий1')[1], /ему не пересылай/);
+});
+
+test('пока работают подагенты, Codex не торопят, потом просят продолжить', async (t) => {
+  const env = setup(t);
+  await env.begin('codex');
+  env.background.working = true;
+  env.sessions.end('ведущий1', { kind: 'completed' });
+  await wait(() => env.turns.length === 1);
+  assert.equal(env.sessions.to('ведущий1').length, 1);
+  assert.match(describeAgents(env.tasks.agents(), true), /№1 Codex «релиз» \(подагентов: 1\)[^]*\/1 текст[^]*Claude в терминале слушает/);
+  env.background.working = false;
+  env.sessions.end('ведущий1', { kind: 'completed' });
+  await wait(() => env.sessions.to('ведущий1').length === 2);
+  assert.match(env.sessions.to('ведущий1')[1], /task_finish/);
+});
+
+test('/heal по номеру не теряет сообщение, которое Codex не успел прочитать', async (t) => {
+  const env = setup(t);
+  await env.begin('codex');
+  env.sessions.parked = true;
+  await env.tasks.tell(1, 'важное');
+  await wait(() => env.sessions.to('ведущий1').length === 2);
+  await wait(() => env.store.newEvents().length === 0);
+  assert.match(env.tasks.heal('1'), /№1 Codex/);
+  await wait(() => env.sessions.to('ведущий1').length === 4);
+  const sent = env.sessions.prompts.filter(({ text }) => text.endsWith('важное')).map(({ requestId }) => requestId);
+  assert.equal(new Set(sent).size, 2);
+  assert.ok(sent.every((id) => id.startsWith('event-direct-')));
+});
+
+test('второй агент в той же папке: помощник получает предупреждение', async (t) => {
+  const env = setup(t);
+  await env.begin('codex');
+  const answer = await env.main('task_create', { title: 'вторая', cwd: env.root, instructions: 'б', worker: 'codex' });
+  assert.match(answer, /№2 Codex «вторая»[^]*Осторожно[^]*№1 Codex «релиз»/);
+  await assert.rejects(env.main('task_create', { title: 'x', cwd: env.root, instructions: 'y', worker: 'кто-то' }), /codex или clodik/);
+});
+
+test('задачи прежней версии остаются за clodik', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-old-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const old = new DatabaseSync(path.join(root, 'state.db'));
+  old.exec("CREATE TABLE tasks (id TEXT PRIMARY KEY, title TEXT NOT NULL, cwd TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active', leader TEXT, waits_owner INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP); INSERT INTO tasks (id, title, cwd) VALUES ('a1', 'старая', '/p')");
+  old.close();
+  for (let round = 0; round < 2; round += 1) {
+    const store = new Store(path.join(root, 'state.db'));
+    assert.deepEqual([store.task('a1').worker, store.task('a1').number], ['clodik', 1]);
+    store.close();
+  }
 });

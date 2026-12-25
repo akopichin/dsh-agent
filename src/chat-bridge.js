@@ -2,12 +2,14 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 import { CLAUDE_MARK } from './mailbox.js';
 import { OwnerQuestions } from './owner-questions.js';
-import { eventIdOf } from './tasks.js';
+import { agentName, eventIdOf } from './tasks.js';
 
 const TELEGRAM_REQUEST = /^tg-/;
 /** Id задачи стоит в начале и в конце вопроса: длинный вопрос Telegram получает частями. */
 const TASK_QUESTION = /^❓ Вопрос по задаче .*\(([\da-f]{8})\)$|^↩️ .*\(([\da-f]{8})\)$/m;
 const COMMAND = /^(\/\w+)(?:\s+(\S[^]*))?$/;
+const AGENT_REPLY = /^🤖 №(\d+) |^↩️ .*\(№(\d+)\)$/m;
+const AGENT_COMMAND = /^\/(\d+)$/;
 const HOST_BUTTON = /^host:([\da-f]+):(\w+)$/;
 const MAIN_PRESET = 'dsh-agent-main';
 // Telegram гасит «печатает…» через 5 секунд.
@@ -51,7 +53,7 @@ export class ChatBridge {
    * show(sessionId, папка) добавляет разговор в список Desktop, повтор безвреден.
    * transcribe(звук, signal) возвращает текст голосового.
    * decide(id, ответ) принимает решение по команде на Mac, false: вопрос уже закрыт.
-   * tasks: получает seenByMain(id реплики), mainReady() и ownerAnswer(id задачи, вопрос, ответ).
+   * tasks: получает seenByMain(id реплики), mainReady(), ownerAnswer(id задачи, вопрос, ответ), tell(номер, текст) и ofSession(id сессии).
    * commands: { '/имя': (параметр) => текст ответа }, работают без модели.
    * onEvent(событие) получает новые события сессии.
    */
@@ -102,9 +104,11 @@ export class ChatBridge {
     return this.#state.sessionId;
   }
 
-  /** Агент просит разрешения. Чужие сессии остаются в Desktop. */
+  /** Агент просит разрешения. Сессии не помощника остаются в Desktop. */
   approve(request, next) {
-    return this.#owns(request) ? this.#pauseTyping(this.#questions.approve(request, next)) : next();
+    if (this.#owns(request)) return this.#pauseTyping(this.#questions.approve(request, next));
+    const task = this.#tasks?.ofSession(request.agent?.session.id);
+    return task ? this.#questions.approve(request, next, agentName(task)) : next();
   }
 
   /** Агент задал вопрос. */
@@ -152,13 +156,20 @@ export class ChatBridge {
     if (text === undefined) return this.#telegram.send('Понимаю текст, голосовые и картинки (JPEG, PNG, WebP, GIF).', signal);
     if (text === '/start') return this.#telegram.send('На связи. Пиши сюда или в DSH Desktop, это один разговор.', signal);
     if (text === '/status') return this.#telegram.send(this.#status(), signal);
-    if (text === '/heal' && !this.#busy) return this.#telegram.send('Сейчас нечего прерывать. Ведущего прерывает /heal с id задачи.', signal);
+    if (text === '/heal' && !this.#busy) return this.#telegram.send('Сейчас нечего прерывать. Агента прерывает /heal с его номером из /list.', signal);
     // О прерванном ответе сообщит само событие turn/end.
     if (text === '/heal') return this.#sessions.cancel({ sessionId: this.#state.sessionId });
     const [, command, argument] = COMMAND.exec(text) ?? [];
     if (command && Object.hasOwn(this.#commands, command)) return this.#telegram.send(await this.#runCommand(command, argument), signal);
+    const [, agent] = AGENT_COMMAND.exec(command ?? '') ?? [];
+    if (agent) return this.#tellAgent(agent, argument, signal);
     if (await this.#answerTask(message, text, signal) || this.#questions.takeText(message)) return undefined;
     return this.#prompt(`tg-${updateId}-${message.message_id}`, [{ type: 'text', text }], signal);
+  }
+
+  async #tellAgent(number, text, signal) {
+    const result = await this.#tasks.tell(Number(number), text).catch((error) => `Не передал: ${error.message}`);
+    await this.#telegram.send(result, signal);
   }
 
   async #runCommand(command, argument) {
@@ -173,6 +184,11 @@ export class ChatBridge {
   async #answerTask({ reply_to_message: question }, text, signal) {
     if (question?.from?.is_bot && question.text?.startsWith(CLAUDE_MARK)) {
       await this.#telegram.send(await this.#runCommand('/claude', text), signal);
+      return true;
+    }
+    const [, agent, sameAgent] = (question?.from?.is_bot && AGENT_REPLY.exec(question.text ?? '')) || [];
+    if (agent || sameAgent) {
+      await this.#tellAgent(agent ?? sameAgent, text, signal);
       return true;
     }
     const [, first, last] = (question?.from?.is_bot && TASK_QUESTION.exec(question.text)) || [];

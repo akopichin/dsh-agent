@@ -26,12 +26,12 @@ export class OwnerQuestions {
     this.#closed.abort();
   }
 
-  /** Разрешение на действие: только кнопкой, чтобы случайное «да» ничего не разрешило. */
-  approve(request, next) {
+  /** Разрешение на действие: только кнопкой, чтобы случайное «да» ничего не разрешило. author: кто просит, если не сам помощник. */
+  approve(request, next, author) {
     const details = toolArguments(request);
     const shown = details !== '' && details.length <= DETAILS_LIMIT;
     const text = [
-      `🔐 Разрешить ${request.toolName}?`,
+      `🔐 ${author ? `${author}. ` : ''}Разрешить ${request.toolName}?`,
       request.reason,
       shown ? details : 'Здесь не могу показать, что именно будет сделано. Разрешить можно только в Desktop.',
     ].filter(Boolean).join('\n\n');

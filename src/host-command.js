@@ -22,7 +22,7 @@ const needs = (...actions) => ({ needs: [...new Set(actions)] });
 
 // Ищутся во всём тексте: перед командой бывают переменные, путь или sh -c.
 const TOKEN = /\bgh\s+auth\s+token\b/;
-const PUSH = /\bgit\s+(-\S+\s+([^-\s]\S*\s+)?)*push\b/;
+export const PUSH = /\bgit\s+(-\S+\s+([^-\s]\S*\s+)?)*push\b/;
 const SIMPLE_PUSH = 'Push присылай отдельной командой в простой форме: git push origin ветка. Ветки и теги называй по имени, лишние флаги убери';
 const NAME = /^[\p{L}\d_][\p{L}\d_.\/+-]*$/u;
 

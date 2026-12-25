@@ -4,9 +4,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { AfmServe } from './src/afm-serve.js';
+import { Background } from './src/background.js';
 import { Brain, EMPTY_BRAIN } from './src/brain.js';
 import { ChatBridge, EMPTY_CHAT } from './src/chat-bridge.js';
 import { ClodikChannel } from './src/clodik-channel.js';
+import { guardCodex } from './src/codex-guard.js';
 import { keepHeartbeat } from './src/heartbeat.js';
 import { fixImageLimit } from './src/image-limit.js';
 import { desktopApi } from './src/desktop-api.js';
@@ -19,11 +21,11 @@ import { transcribe } from './src/speech.js';
 import { Store } from './src/store.js';
 import { Tasks } from './src/tasks.js';
 import { Telegram } from './src/telegram.js';
-import { describe, describeTask } from './src/tools.js';
+import { describe, describeAgents, describeTask } from './src/tools.js';
 import { Watcher } from './src/watcher.js';
 
 export const name = 'dsh-agent';
-export const inject = ['sessionController', 'workspaceRegistry', 'attachments', 'webServer', 'llm', 'agentDefaultModel'];
+export const inject = ['sessionController', 'workspaceRegistry', 'attachments', 'webServer', 'llm', 'agentDefaultModel', 'shell', 'permissionPresets'];
 
 const HELLO = '👋 Помощник подключён. Поздоровайся с владельцем одной строкой.';
 
@@ -114,6 +116,9 @@ function start(ctx, root, config, log) {
     show,
     host,
     watcher,
+    background: new Background(ctx, log),
+    restrict: async (sessionId) => { ctx.permissionPresets.setPreset({ sessionId, preset: 'workspace-write' }); },
+    toOwner: (text) => telegram.send(text, stop.signal),
     onEvent,
     openChannel: ({ id, cwd: folder }) => new ClodikChannel({ id, cwd: folder, root: path.join(root, 'workers'), command: clodik }),
     log,
@@ -126,13 +131,14 @@ function start(ctx, root, config, log) {
   });
   const commands = {
     '/claude': (text) => mailbox.send(text),
+    '/list': () => describeAgents(tasks.agents(), mailbox.listening),
     '/tasks': () => describe(tasks.list()),
     '/brain': (model) => (model ? brain.use(model) : brain.describe()),
     '/brain_backup': (model) => (model ? brain.setBackup(model) : brain.describe()),
     '/heal': (task) => tasks.heal(task),
-    '/log': (task) => (task ? tasks.log(task) : 'Нужен id задачи, он есть в /tasks: /log 1a2b3c4d'),
+    '/log': (task) => (task ? tasks.log(task) : 'Нужен номер агента, он есть в /list: /log 3'),
     '/agreements': () => host.agreements(),
-    '/stop': () => { tasks.paused = true; return 'Новых поручений не будет, начатое clodik доделает. Продолжить: /start_work'; },
+    '/stop': () => { tasks.paused = true; return 'Новых поручений не будет, начатое доделают. Продолжить: /start_work'; },
     '/start_work': () => { tasks.paused = false; return 'Поручения снова разрешены.'; },
   };
   const bridge = new ChatBridge({
@@ -161,6 +167,7 @@ function start(ctx, root, config, log) {
   ctx.effect(() => fixImageLimit(ctx.attachments));
   ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/dsh-agent/api', handler: desktopApi(host) }));
   ctx.provide('dshAgent', { tasks, host, watcher, reports, mailbox });
+  guardCodex(ctx, (sessionId) => tasks.isCodex(sessionId));
   // Впереди Desktop: он забирает запрос себе и дальше не передаёт.
   ctx.on('approval/request', (request, next) => bridge.approve(request, next), { prepend: true });
   ctx.on('user-questions/request', (request, next) => bridge.answer(request, next), { prepend: true });

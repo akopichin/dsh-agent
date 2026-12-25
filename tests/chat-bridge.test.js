@@ -106,7 +106,7 @@ function setup(t, sessions = new FakeSessions(), saved = { ...EMPTY_CHAT }, comm
   const telegram = new FakeTelegram();
   const stop = new AbortController();
   const env = { sessions, telegram, saved, stop: () => stop.abort() };
-  const bridge = new ChatBridge({ sessions, telegram, state: saved, save: (state) => { env.saved = state; }, cwd: '/w', commands, onEvent, tasks: { mainReady() {}, seenByMain() {}, ownerAnswer: async (...args) => { env.answered = args; if (args[2] === 'поздно') throw new Error('Такой активной задачи нет'); return 'Передал clodik дословно.'; } }, show: async (...args) => { env.shown = args; }, transcribe: async (audio) => { if (`${audio}` === 'шум') throw new Error('нет программы'); return `${audio}`.trim(); }, decide: (...args) => { env.decided = args; return args[1] === 'once'; }, retryDelayMs: 1 });
+  const bridge = new ChatBridge({ sessions, telegram, state: saved, save: (state) => { env.saved = state; }, cwd: '/w', commands, onEvent, tasks: { mainReady() {}, seenByMain() {}, ofSession: (id) => (id === 'codex' ? { number: 3, worker: 'codex', title: 'релиз' } : undefined), tell: async (...args) => { (env.told ??= []).push(args); if (args[0] === 7) throw new Error('Агент №7 сейчас не работает'); return `Передал №${args[0]}`; }, ownerAnswer: async (...args) => { env.answered = args; if (args[2] === 'поздно') throw new Error('Такой активной задачи нет'); return 'Передал clodik дословно.'; } }, show: async (...args) => { env.shown = args; }, transcribe: async (audio) => { if (`${audio}` === 'шум') throw new Error('нет программы'); return `${audio}`.trim(); }, decide: (...args) => { env.decided = args; return args[1] === 'once'; }, retryDelayMs: 1 });
   env.bridge = bridge;
   env.done = bridge.run(stop.signal);
   t.after(async () => { stop.abort(); await env.done; });
@@ -212,7 +212,7 @@ test('команды работают без модели', async (t) => {
   telegram.write(2, '/heal');
   telegram.write(3, 'вопрос');
   await wait(() => telegram.sent.length === 3);
-  assert.deepEqual(telegram.sent.slice(0, 2), ['Свободен.', 'Сейчас нечего прерывать. Ведущего прерывает /heal с id задачи.']);
+  assert.deepEqual(telegram.sent.slice(0, 2), ['Свободен.', 'Сейчас нечего прерывать. Агента прерывает /heal с его номером из /list.']);
   assert.match(telegram.sent[2], /нет модели/);
   sessions.append('turn/start', {});
   await wait(() => telegram.typings === 1);
@@ -454,4 +454,31 @@ test('реплай на сообщение Claude уходит ему, мног�
   await wait(() => passed.length === 2);
   assert.deepEqual(passed, ['раз\nдва', 'да, пушь']);
   assert.equal(sessions.log.filter(({ text }) => /пушь/.test(text ?? '')).length, 0);
+});
+
+test('/3 и реплай на слова агента уходят ему дословно, минуя помощника', async (t) => {
+  const env = setup(t);
+  const { telegram, sessions } = env;
+  const reply = (text) => ({ from: { is_bot: true }, text });
+  telegram.write(1, '/3 проверь\nещё раз');
+  telegram.attach(2, { text: 'да', reply_to_message: reply('🤖 №3 Codex «релиз»\n\nделать?') });
+  telegram.attach(3, { voice: { file_id: 'голосом' }, reply_to_message: reply('хвост длинного ответа\n\n↩️ Ответ реплаем уйдёт прямо ему (№3)') });
+  telegram.write(4, '/7 эй');
+  telegram.write(5, '/3');
+  telegram.write(6, '/clodik почини тесты');
+  await wait(() => sessions.log.some(({ data }) => data.source?.rpcId === 'tg-6-60'));
+  assert.deepEqual(env.told, [[3, 'проверь\nещё раз'], [3, 'да'], [3, 'голосом'], [7, 'эй'], [3, undefined]]);
+  assert.ok(telegram.sent.includes('Не передал: Агент №7 сейчас не работает'));
+  const prompts = sessions.log.filter(({ type }) => type === 'user/message');
+  assert.deepEqual(prompts.map(({ data }) => data.content[0].text), ['/clodik почини тесты']);
+});
+
+test('разрешение для Codex спрашивается в Telegram с его номером', async (t) => {
+  const { bridge, telegram } = await busy(t);
+  const agent = { session: { id: 'codex', snapshotEvents: AGENT.session.snapshotEvents } };
+  const decision = bridge.approve({ agent, toolName: 'bash', callId: 'c1', reason: 'надо' }, never);
+  await wait(() => telegram.sent.length === 1);
+  assert.match(telegram.sent[0], /№3 Codex «релиз»\. Разрешить bash\?[^]*rm x/);
+  telegram.press(3, '', telegram.buttons, 1);
+  assert.equal(await decision, 'rejected');
 });
