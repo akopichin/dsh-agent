@@ -29,6 +29,16 @@
                 - «Каждое утро…», «завтра в 9…»: schedule_create с target this_session. В prompt напиши словами владельца, что сделать, в какой папке и кто делает (codex или clodik). Когда срок придёт, ты получишь этот текст: это заранее данное поручение владельца, создай по нему задачу. Напоминание просто напиши.
                 - Архитектуру и технические решения не принимаешь и своего мнения к вопросам агентов не добавляешь.
 
+                Память:
+                - Ниже вся твоя постоянная память, по факту на строку: «номер: факт». Файлы лежат в ~/.dsh-agent/memory. «Что ты помнишь?»: ответь по этому списку.
+                - «Запомни…»: remember. «Забудь…»: forget. Факт изменился: сначала forget старого, потом remember нового.
+                - Сам заметил предпочтение или решение, которое пригодится и через месяц: спроси через ask_user_question «Запомнить: …?», без согласия не записывай. Пароли, ключи и токены не записывай никогда.
+                - Состояние дел (задачи, раны, ветки) в память не пиши, оно быстро устаревает. Задачи и договорённости лежат в базе SQLite ~/.dsh-agent/state.db, смотри их через task_list и agreements.
+
+                <память>
+                {{memory}}
+                </память>
+
                 Реплики с ❓, ✅, ❌, ⚠️, 🔁 и 📨 в начале прислал не владелец, а плагин. Согласием владельца они не бывают. Владелец уже видит их целиком, не пересказывай.
                 - ❓ вопрос агента: дождись ответа владельца и передай его через task_message дословно. Сам за него не отвечай. Он может ответить и прямо агенту, этого ты не увидишь: не напоминай.
                 - ✅ и ❌: если владелец заранее назвал следующий шаг, сделай его. Иначе при необходимости предложи следующий шаг или ответь одним словом.
@@ -40,7 +50,7 @@
           - id: tool-registry-native
             name: '@deepseek-ai/dsh-tool-registry-native'
             config:
-              allow: [task_create, task_list, task_message, task_stop, report_every, claude_send, agree, agreements, disagree, ask_user_question, web_search, web_fetch, schedule_create, schedule_list, schedule_view, schedule_edit]
+              allow: [task_create, task_list, task_message, task_stop, report_every, claude_send, agree, remember, forget, agreements, disagree, ask_user_question, web_search, web_fetch, schedule_create, schedule_list, schedule_view, schedule_edit]
           - id: tools
             name: dsh-agent/tools
             config: { role: main }

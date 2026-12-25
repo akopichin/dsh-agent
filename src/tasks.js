@@ -36,6 +36,9 @@ const NO_HOST = { busy: () => false, taskEnded() {}, async remember() {}, otherC
 // Без слежения за ранами.
 const NO_WATCHER = { busy: () => false, lines: () => [], open: () => [], taskEnded() {} };
 
+// Без постоянной памяти.
+const NO_MEMORY = { forTask: () => '' };
+
 // Подагентов и фоновых команд нет.
 const NO_BACKGROUND = { busy: () => false, count: () => ({ helpers: 0, commands: 0 }), stop() {}, rootOf: (sessionId) => sessionId };
 
@@ -59,6 +62,7 @@ export class Tasks {
   #restrict;
   #toOwner;
   #onEvent;
+  #memory;
   #log;
   #retryDelayMs;
   #stop = new AbortController();
@@ -71,7 +75,7 @@ export class Tasks {
 
   /** mainSession() возвращает id сессии главного, openChannel({ id, cwd }) создаёт канал до clodik, show(sessionId, папка) добавляет разговор в список Desktop, onEvent(sessionId, событие) получает новые события ведущих,
    * restrict(sessionId) ограничивает права Codex, toOwner(текст) пишет владельцу в Telegram, background: подагенты и команды Codex. */
-  constructor({ store, sessions, mainSession, root, openChannel, show = async () => {}, host = NO_HOST, watcher = NO_WATCHER, background = NO_BACKGROUND, restrict = async () => {}, toOwner = async () => {}, onEvent = () => {}, log = () => {}, retryDelayMs = 5000 }) {
+  constructor({ store, sessions, mainSession, root, openChannel, show = async () => {}, host = NO_HOST, watcher = NO_WATCHER, background = NO_BACKGROUND, restrict = async () => {}, toOwner = async () => {}, onEvent = () => {}, memory = NO_MEMORY, log = () => {}, retryDelayMs = 5000 }) {
     this.#store = store;
     this.#sessions = sessions;
     this.#mainSession = mainSession;
@@ -84,6 +88,7 @@ export class Tasks {
     this.#restrict = restrict;
     this.#toOwner = toOwner;
     this.#onEvent = onEvent;
+    this.#memory = memory;
     this.#log = log;
     this.#retryDelayMs = retryDelayMs;
     this.#leftInMain = store.sentToMain();
@@ -125,7 +130,7 @@ export class Tasks {
     this.#refuseWhenPaused();
     const folder = path.resolve(cwd.replace(/^~(?=\/|$)/, os.homedir()));
     if (!fs.statSync(folder, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`Нет папки ${folder}`);
-    const task = this.#store.createTask({ title, cwd: folder, worker }, `Задача «${title}», папка ${folder}.\n\n${instructions}`);
+    const task = this.#store.createTask({ title, cwd: folder, worker }, `Задача «${title}», папка ${folder}.\n\n${instructions}${this.#memory.forTask()}`);
     fs.mkdirSync(this.#dir(task), { recursive: true });
     fs.writeFileSync(path.join(this.#dir(task), 'task.md'), `# ${title}\n\n${instructions}\n`);
     this.progress(task, 'Состояние: только создана');

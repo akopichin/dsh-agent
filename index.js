@@ -16,6 +16,7 @@ import { Host } from './src/host.js';
 import { execute } from './src/host-process.js';
 import { readJson, writeJson } from './src/json-file.js';
 import { CLAUDE_MARK, Mailbox } from './src/mailbox.js';
+import { Memory } from './src/memory.js';
 import { Reports } from './src/reports.js';
 import { transcribe } from './src/speech.js';
 import { Store } from './src/store.js';
@@ -75,6 +76,7 @@ function start(ctx, root, config, log) {
     }, stop.signal);
   };
   const store = new Store(path.join(root, 'state.db'));
+  const memory = new Memory({ folder: path.join(root, 'memory') });
   const host = new Host({
     store,
     telegram,
@@ -121,6 +123,7 @@ function start(ctx, root, config, log) {
     restrict: async (sessionId) => { ctx.permissionPresets.setPreset({ sessionId, preset: 'workspace-write' }); },
     toOwner: (text) => telegram.send(text, stop.signal),
     onEvent,
+    memory,
     openChannel: ({ id, cwd: folder }) => new ClodikChannel({ id, cwd: folder, root: path.join(root, 'workers'), command: clodik }),
     log,
   });
@@ -138,6 +141,7 @@ function start(ctx, root, config, log) {
     '/brain_backup': (model) => (model ? brain.setBackup(model) : brain.describe()),
     '/heal': (task) => tasks.heal(task),
     '/log': (task) => (task ? tasks.log(task) : 'Нужен номер агента, он есть в /list: /log 3'),
+    '/memory': () => memory.list(),
     '/agreements': () => host.agreements(),
     '/stop': () => { tasks.paused = true; return 'Новых поручений не будет, начатое доделают. Продолжить: /start_work'; },
     '/start_work': () => { tasks.paused = false; return 'Поручения снова разрешены.'; },
@@ -167,7 +171,7 @@ function start(ctx, root, config, log) {
   });
   ctx.effect(() => fixImageLimit(ctx.attachments));
   ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/dsh-agent/api', handler: desktopApi(host, bridge.questions) }));
-  ctx.provide('dshAgent', { tasks, host, watcher, reports, mailbox });
+  ctx.provide('dshAgent', { tasks, host, watcher, reports, mailbox, memory });
   guardCodex(ctx, (sessionId) => tasks.isCodex(sessionId));
   // Впереди Desktop: он забирает запрос себе и дальше не передаёт.
   ctx.on('approval/request', (request, next) => bridge.approve(request, next), { prepend: true });

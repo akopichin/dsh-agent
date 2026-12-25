@@ -6,7 +6,7 @@ const number = (description) => ({ type: 'number', description });
 const flag = (description) => ({ type: 'boolean', description });
 
 const TOOLS = {
-  main: ({ tasks, host, reports, mailbox }) => [
+  main: ({ tasks, host, reports, mailbox, memory }) => [
     tool('task_create', 'Создать задачу и отдать её отдельному агенту. Возвращается сразу, работа идёт в фоне.', {
       title: text('Короткое название'),
       cwd: text('Папка проекта, например ~/work/personal/afm'),
@@ -38,6 +38,10 @@ const TOOLS = {
       repo: text('Папка проекта'),
       actions: text(`Действия через запятую. ${Object.entries(ACTIONS).map(([key, label]) => `${key}: ${label}`).join('; ')}`),
     }, (args) => host.propose(args.task === '' ? null : tasks.byId(args.task), args.repo, args.actions.split(',').map((action) => action.trim()).filter(Boolean))),
+    tool('remember', 'Записать факт в постоянную память. Только по просьбе владельца или с его согласия.', {
+      fact: text('Один факт, понятный без этого разговора: о чём он и к какому проекту относится'),
+    }, (args) => memory.remember(args.fact)),
+    tool('forget', 'Удалить запись из постоянной памяти по просьбе владельца.', { id: text('Номер или имя записи') }, (args) => memory.forget(args.id)),
     tool('agreements', 'Действующие договорённости.', {}, () => host.agreements()),
     tool('disagree', 'Отменить договорённость, если владелец передумал.', { id: text('id из agreements') },
       (args) => { host.cancelAgreement(args.id); return 'Отменено.'; }),

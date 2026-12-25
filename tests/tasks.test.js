@@ -83,7 +83,7 @@ function setup(t, root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tasks-')), s
   const restricted = [];
   const restrict = async (id) => { if (sessions.noRights) throw new Error('нет службы прав'); restricted.push(id); };
   const store = new Store(path.join(root, 'state.db'));
-  const tasks = new Tasks({
+  const tasks = new Tasks({ memory: { forTask: () => '\n\nпамять: релизы сам' },
     background, restrict, toOwner: async (text) => { owner.push(text); },
     store, sessions, root, mainSession: () => 'главный', show: async (...args) => { shown.push(args); }, host, watcher, retryDelayMs: 2, onEvent: (sessionId, { type, data }) => { if (type === 'turn/end') turns.push([sessionId, data.reason.kind]); },
     openChannel: ({ id }) => { const channel = new FakeChannel(); channel.id = id; channels.push(channel); return channel; },
@@ -316,6 +316,12 @@ test('закрытая задача ведущего не будит', async (t)
   env.sessions.failing.clear();
   await wait(() => env.store.newEvents().length === 0);
   assert.equal(env.sessions.to('ведущий1').length, 1);
+});
+
+test('задание приходит вместе с памятью владельца', async (t) => {
+  const env = setup(t);
+  await env.begin();
+  assert.match(env.sessions.to('ведущий1')[0], /память: релизы сам$/);
 });
 
 test('у обеих ролей только перечисленные инструменты', () => {
