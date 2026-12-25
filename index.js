@@ -130,6 +130,7 @@ function start(ctx, root, config, log) {
   const mailbox = new Mailbox({
     folder: mail,
     toOwner: (text) => telegram.send(`${CLAUDE_MARK} ${text}`, stop.signal),
+    showOwner: (image, caption) => telegram.sendPhoto(image, `${CLAUDE_MARK} ${caption}`, stop.signal),
     toAgent: (text) => tasks.notifyMain(`📨 От Claude, не от владельца:\n\n${text}`),
     log,
   });

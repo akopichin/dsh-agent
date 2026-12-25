@@ -119,3 +119,22 @@ test('меню команд получает только владелец, в �
   assert.deepEqual(MENU.map(({ command }) => command).sort(), [...new Set([...handled, 'status', 'clodik'])].sort());
   for (const { command, description } of MENU) assert.ok(/^[a-z\d_]{1,32}$/.test(command) && description.length <= 256);
 });
+
+test('картинка уходит формой, длинная подпись обрезается', async (t) => {
+  const forms = [];
+  const server = http.createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    forms.push(await new Response(Buffer.concat(chunks), { headers: { 'content-type': request.headers['content-type'] } }).formData());
+    response.end(JSON.stringify(forms.length === 1 ? { ok: false, error_code: 502, description: 'Bad Gateway' } : ok()));
+  });
+  await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const telegram = new Telegram({ token: 'СЕКРЕТ', chatId: '7', apiBase: `http://127.0.0.1:${server.address().port}`, retryDelayMs: 1 });
+
+  await telegram.sendPhoto(Buffer.from([0x89, 0x50, 0, 255]), 'я'.repeat(2000), signal());
+  assert.equal(forms.length, 2);
+  assert.equal(forms[1].get('chat_id'), '7');
+  assert.equal(forms[1].get('caption').length, 1024);
+  assert.deepEqual([...new Uint8Array(await forms[1].get('photo').arrayBuffer())], [0x89, 0x50, 0, 255]);
+});

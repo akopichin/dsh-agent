@@ -39,3 +39,28 @@ test('переписка с Claude идёт в обе стороны, без с�
   await sleep(60);
   assert.deepEqual([owner, agent], [['ран закончен'], ['ветка готова']]);
 });
+
+test('картинка от Claude ждёт сеть и уходит владельцу один раз, байты не меняются', async (t) => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'mail-'));
+  const shown = [];
+  let online = false;
+  const mailbox = new Mailbox({
+    folder,
+    toOwner: () => {},
+    toAgent: () => {},
+    showOwner: async (image, caption) => { if (!online) throw new Error('нет сети'); shown.push([[...image], caption]); },
+    pollMs: 5,
+  });
+  t.after(() => { mailbox.close(); fs.rmSync(folder, { recursive: true, force: true }); });
+  const picture = path.join(folder, 'мой скрин.png');
+  fs.writeFileSync(picture, Buffer.from([0x89, 0x50, 0, 255]));
+
+  execFileSync('sh', [SCRIPT, 'photo', picture, 'кнопка в ленте'], { env: { ...process.env, DSH_AGENT_MAIL: folder } });
+  await sleep(40);
+  assert.deepEqual(shown, []);
+  online = true;
+  await sleep(60);
+  assert.deepEqual(shown, [[[0x89, 0x50, 0, 255], 'кнопка в ленте']]);
+  assert.deepEqual(fs.readdirSync(path.join(folder, 'to-owner')), []);
+  assert.ok(fs.existsSync(picture));
+});

@@ -7,6 +7,7 @@ const REQUEST_TIMEOUT_MS = 20_000;
 const DOWNLOAD_TIMEOUT_MS = 60_000;
 // Лимит Telegram 4096 знаков, запас на разметку.
 const MESSAGE_LIMIT = 3500;
+const CAPTION_LIMIT = 1024;
 const PLAIN_PART = new RegExp(`[^]{1,${MESSAGE_LIMIT}}`, 'g');
 
 /** Telegram отказал. Сбой сети выглядит иначе: это обычная ошибка fetch. */
@@ -62,6 +63,11 @@ export class Telegram {
       sent = await this.#sendPart(message, part, plain, signal);
     }
     return sent;
+  }
+
+  /** image: содержимое файла. Подпись идёт буквально, длинная обрезается. */
+  async sendPhoto(image, caption, signal) {
+    return this.#persist('sendPhoto', { chat_id: this.#chatId, caption: caption.slice(0, CAPTION_LIMIT), photo: new Blob([image]) }, signal);
   }
 
   async #sendPart(message, text, plain, signal) {
@@ -130,12 +136,19 @@ export class Telegram {
     const timeout = AbortSignal.timeout((params.timeout ?? 0) * 1000 + REQUEST_TIMEOUT_MS);
     const response = await fetch(`${this.#url}/${method}`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(params),
+      ...encode(params),
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     });
     const answer = await response.json();
     if (!answer.ok) throw new TelegramError(answer);
     return answer.result;
   }
+}
+
+/** Файл Telegram принимает только формой, остальное проще слать JSON. */
+function encode(params) {
+  if (!params.photo) return { headers: { 'content-type': 'application/json' }, body: JSON.stringify(params) };
+  const body = new FormData();
+  for (const [name, value] of Object.entries(params)) body.append(name, value);
+  return { body };
 }

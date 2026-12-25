@@ -14,15 +14,17 @@ export const CLAUDE_MARK = '💬 Claude:';
 export class Mailbox {
   #folder;
   #receivers;
+  #showOwner;
   #log;
   #timer = null;
   #pollMs;
   #lastProblem = '';
 
-  /** toOwner(текст) и toAgent(текст): файл удаляется, когда они закончились без ошибки. */
-  constructor({ folder, toOwner, toAgent, log = () => {}, pollMs = POLL_MS }) {
+  /** toOwner(текст), toAgent(текст) и showOwner(картинка, подпись): файлы удаляются, когда они закончились без ошибки. */
+  constructor({ folder, toOwner, toAgent, showOwner, log = () => {}, pollMs = POLL_MS }) {
     this.#folder = folder;
     this.#receivers = { 'to-owner': toOwner, 'to-agent': toAgent };
+    this.#showOwner = showOwner;
     this.#log = log;
     this.#pollMs = pollMs;
     for (const name of ['to-claude', ...Object.keys(this.#receivers)]) fs.mkdirSync(path.join(folder, name), { recursive: true });
@@ -65,10 +67,23 @@ export class Mailbox {
           fs.rmSync(path.join(folder, file));
         }
       }
+      await this.#receivePictures();
       this.#lastProblem = '';
     } catch (error) {
       if (this.#timer && error.message !== this.#lastProblem) this.#log(`переписка с Claude: ${error.message}`);
       this.#lastProblem = error.message;
+    }
+  }
+
+  /** Картинка лежит рядом с подписью: 17.photo и 17.image. */
+  async #receivePictures() {
+    const folder = path.join(this.#folder, 'to-owner');
+    for (const file of fs.readdirSync(folder).filter((entry) => entry.endsWith('.photo')).sort()) {
+      const caption = path.join(folder, file);
+      const image = caption.replace(/photo$/, 'image');
+      await this.#showOwner(fs.readFileSync(image), fs.readFileSync(caption, 'utf8').trim());
+      fs.rmSync(caption);
+      fs.rmSync(image);
     }
   }
 }
