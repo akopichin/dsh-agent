@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { classify } from './host-command.js';
+import { classify, habit } from './host-command.js';
 import { execute } from './host-process.js';
 import { readJson } from './json-file.js';
 
@@ -28,7 +28,7 @@ const EASY = ['push_branch', 'open_pr'];
 
 const ONCE = { key: 'once', label: 'Разрешить один раз' };
 const TASK = { key: 'task', label: 'До конца задачи' };
-const ALWAYS = { key: 'always', label: 'Всегда в этом проекте' };
+const ALWAYS_EXACT = 'Всегда именно эту команду';
 const REJECT = { key: 'reject', label: 'Отклонить' };
 const AGREE = [{ key: 'yes', label: 'Да' }, { key: 'reject', label: 'Нет' }];
 
@@ -107,7 +107,7 @@ export class Host {
       // Появился новый коммит: вопрос о старом больше не нужен.
       if (this.#store.moveCommand(other.id, 'waiting', 'rejected') && other.message !== null) this.#telegram.removeButtons(other.message);
     }
-    const allowed = plan.needs.every((action) => this.#store.isGranted({ task: task.id, repo: repoId, action, command }));
+    const allowed = plan.needs.every((action) => this.#store.isGranted({ task: task.id, repo: repoId, action, commands: [command, habit(command)] }));
     const saved = this.#store.addCommand({ task: task.id, repo: repoId, folder, command, plan, question, state: allowed ? 'running' : 'waiting' });
     if (allowed) {
       this.#track(this.#perform(saved));
@@ -165,7 +165,7 @@ export class Host {
       return true;
     }
     if (key === 'task') this.#store.addGrant({ task: command.task, repo: command.repo, actions: command.plan.needs, state: 'active' });
-    if (key === 'always') this.#store.addGrant({ repo: command.repo, actions: ['ask'], command: command.command, state: 'active' });
+    if (key === 'always') this.#store.addGrant({ repo: command.repo, actions: ['ask'], command: habit(command.command), state: 'active' });
     this.#track(this.#performApproved(command).catch((error) => {
       if (this.#stop.signal.aborted) return;
       this.#cancelled(command, `не удалось начать: ${error.message}`);
@@ -228,7 +228,7 @@ export class Host {
 
   #asQuestion(row) {
     const { id, question: text, message } = row;
-    return row.plan ? { id, text, message, options: commandOptions(row.plan), command: row } : { id, text, message, options: AGREE, grant: row };
+    return row.plan ? { id, text, message, options: commandOptions(row), command: row } : { id, text, message, options: AGREE, grant: row };
   }
 
   async #show({ id, text, options }) {
@@ -397,8 +397,11 @@ export class Host {
 
 const short = (sha) => sha.slice(0, 8);
 
-function commandOptions({ argv, needs }) {
+function commandOptions({ command, plan: { argv, needs } }) {
   if (needs.every((action) => EASY.includes(action))) return [ONCE, TASK, REJECT];
-  if (argv !== null && needs.length === 1 && needs[0] === 'ask') return [ONCE, ALWAYS, REJECT];
+  if (argv !== null && needs.length === 1 && needs[0] === 'ask') {
+    const kind = habit(command);
+    return [ONCE, { key: 'always', label: kind === command ? ALWAYS_EXACT : `Всегда в проекте: ${kind}` }, REJECT];
+  }
   return [ONCE, REJECT];
 }

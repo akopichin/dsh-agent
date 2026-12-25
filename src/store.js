@@ -199,10 +199,11 @@ export class Store {
     return this.#db.prepare('UPDATE grants SET state = ? WHERE id = ? AND state = ?').run(to, id, from).changes === 1;
   }
 
-  isGranted({ task, repo, action, command }) {
+  /** commands: точный текст и вид команды, подходит любое. */
+  isGranted({ task, repo, action, commands }) {
     return this.#get(
-      "SELECT id FROM grants WHERE state = 'active' AND repo = ? AND (task IS NULL OR task = ?) AND EXISTS (SELECT 1 FROM json_each(actions) WHERE value = ?) AND (command IS NULL OR command = ?)",
-      repo, task, action, command,
+      "SELECT id FROM grants WHERE state = 'active' AND repo = ? AND (task IS NULL OR task = ?) AND EXISTS (SELECT 1 FROM json_each(actions) WHERE value = ?) AND (command IS NULL OR command IN (SELECT value FROM json_each(?)))",
+      repo, task, action, JSON.stringify(commands),
     ) !== undefined;
   }
 

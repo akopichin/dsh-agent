@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { classify, tokenize } from '../src/host-command.js';
+import { classify, habit, tokenize } from '../src/host-command.js';
 
 const context = { defaultBranches: ['main', 'master', 'trunk'], tags: ['v1.0'] };
 const verdict = (command) => {
@@ -16,6 +16,8 @@ table('сразу', [
   'git status', 'git status -sb', 'git log --oneline -5 main..HEAD', 'git diff --stat main', 'git diff main -- src/a.js', 'git show HEAD~1',
   'git ls-remote --heads origin', 'git fetch origin main', 'git remote -v', 'git branch -vv', 'git branch --list feat', 'git branch --merged main', 'git tag', 'git tag -l v1',
   'gh pr checks 12', 'gh run view 5 --log-failed', 'gh pr list --state open --json number', 'git log --pretty=oneline -n 5 --since=yesterday',
+  'gh api /user', "gh api 'repos/a/b/actions/runs?per_page=5' --jq '.workflow_runs[].name'", 'gh api -X GET search/issues -f q=x', 'gh api --paginate -H "Accept: application/json" repos/a/b/tags',
+  'gh run view 5 --json jobs --jq .jobs', 'gh run watch 5 --exit-status', 'gh issue view 3', 'gh release list',
 ]);
 table('push_branch', ['git push origin feat', 'git push -u origin feat', 'git push origin feat/a:feat/a', 'git push origin HEAD:feat', 'git push origin refs/heads/feat', 'git push --atomic origin a b']);
 table('push_main', ['git push origin main', 'git push origin "ma"in', 'git push origin HEAD:main', 'git push origin x:refs/heads/main', 'git push origin trunk', 'git push origin refs/heads/master']);
@@ -32,7 +34,9 @@ table('ask', [
   "make release VERSION='$(shell id)'", 'make release SHELL=/x', 'gh pr merge https://github.com/a/b/pull/5 --squash', 'git tag v2 other', 'git stash push', 'git commit -m "fix push" && ls', 'rm -rf dist', 'echo gh token',
   'git -C /tmp status', 'git -c core.pager=x log', 'git diff --output=x', 'git diff --no-index a b', 'git diff /dev/null /etc/passwd', 'git diff a ../../b',
   'git fetch --upload-pack=x origin', 'git fetch ext::sh', 'git branch new', 'git commit -m x', 'git config alias.status "!sh"',
-  'gh pr view 1 -R a/b', 'gh pr merge 12 --admin', 'gh pr create --body-file x', 'gh release create v1.0 file.zip', 'gh api /user',
+  'gh pr view 1 -R a/b', 'gh pr merge 12 --admin', 'gh pr create --body-file x', 'gh release create v1.0 file.zip',
+  'gh api', 'gh api -X DELETE repos/a/b', 'gh api -XPOST x', 'gh api -X GET --method POST x', 'gh api x -f a=b', 'gh api x -F a=@file', 'gh api x --input f', 'gh api graphql', 'gh api /graphql', 'gh api https://evil.example/x',
+  'gh api x --hostname y', 'gh api x --jq env.TOKEN', "gh api x -q '$ENV'", 'gh api x -H "X-HTTP-Method-Override: DELETE"', 'gh api x --template y',
   'make', 'make test', 'make release test', 'make -f x release', 'npm test', 'FOO=1 git status', '/bin/git status', './deploy.sh',
   'git status; rm -rf x', 'git status && ls', 'git log | head', 'git status $(id)', 'git status `id`', 'git log "$(id)"', 'git status > x', 'git status\nls', 'cat ~/.ssh/id_rsa', "git log 'a", 'constructor', 'git constructor', '',
 ]);
@@ -57,4 +61,11 @@ test('кавычки снимаются, скрипт для оболочки н
   assert.deepEqual(tokenize(`gh pr create --title 'Два слова' --body "a; b | c"`), ['gh', 'pr', 'create', '--title', 'Два слова', '--body', 'a; b | c']);
   for (const script of ['a; b', 'a $b', 'a "$b"', 'a \\\n b', 'a *', '~/x', '# x', '']) assert.equal(tokenize(script), null, script);
   assert.equal(classify('npm test | tail', context).argv, null);
+});
+
+test('вид команды: сборка и тесты с любыми аргументами, опасное только точным текстом', () => {
+  assert.equal(habit('go test -race ./pkg/a'), 'go test …');
+  assert.equal(habit('npm run lint -- --fix'), 'npm run lint …');
+  assert.equal(habit('git commit -m "a b"'), 'git commit …');
+  for (const command of ['go test ./... && rm -rf x', 'npm run', 'npm run -s build', 'npm publish', 'make test release', 'gh pr merge 1 --admin', 'gh api -X DELETE a', 'rm -rf dist', 'node x.js', 'go testx']) assert.equal(habit(command), command, command);
 });

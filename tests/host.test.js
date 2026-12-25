@@ -141,6 +141,19 @@ test('незнакомое выполняется после кнопки, «в�
   assert.match(await env.run('echo один два'), /Нужно разрешение/);
 });
 
+test('«всегда» для вида команды действует с другими аргументами, но не на составную команду', async (t) => {
+  const env = setup(t);
+  await env.run('git commit --allow-empty -m "первый"');
+  await wait(() => env.asked.length === 1);
+  assert.deepEqual(env.asked[0].buttons.map(({ label }) => label), ['Разрешить один раз', 'Всегда в проекте: git commit …', 'Отклонить']);
+  env.press(0, 'always');
+  await wait(() => env.replies.length === 1);
+  assert.match(env.host.agreements(), /git commit …, .*всегда/);
+  assert.match(await env.run('git commit --allow-empty -m "второй"'), /Запущено/);
+  await wait(() => env.replies.length === 2);
+  assert.match(await env.run('git commit --allow-empty -m "третий" && ls'), /Нужно разрешение/);
+});
+
 test('чужая папка, не репозиторий, пауза и остановленная задача', async (t) => {
   const env = setup(t);
   fs.symlinkSync(env.root, path.join(env.base, 'наружу'));

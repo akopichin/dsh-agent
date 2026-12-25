@@ -16,6 +16,20 @@ export function classify(command, { defaultBranches, tags }) {
   return { argv, push: [], needs: ['ask'] };
 }
 
+/** Виды команд, которые можно разрешить навсегда с любыми аргументами. Остальное разрешается только точным текстом. */
+const KINDS = [
+  'go test', 'go build', 'go vet', 'go list', 'golangci-lint run', 'cargo test', 'cargo build', 'cargo check', 'cargo clippy', 'pytest', 'node --test',
+  'npm test', 'npm run *', 'pnpm test', 'pnpm run *', 'yarn test', 'yarn run *', 'npx vitest', 'npx tsc', 'npx eslint',
+  'git add', 'git commit', 'git pull', 'docker ps', 'docker logs',
+].map((kind) => kind.split(' '));
+
+/** «go test …» для go test ./pkg. Без вида возвращает саму команду. */
+export function habit(command) {
+  const argv = tokenize(command) ?? [];
+  const kind = KINDS.find((words) => words.every((word, index) => (word === '*' ? /^[\w:.-]+$/.test(argv[index] ?? '') && !argv[index].startsWith('-') : word === argv[index])));
+  return kind ? `${argv.slice(0, kind.length).join(' ')} …` : command;
+}
+
 const READ = { needs: [] };
 const refuse = (reason) => ({ refuse: reason });
 const needs = (...actions) => ({ needs: [...new Set(actions)] });
@@ -77,6 +91,7 @@ function parse(args, { flags = '', equal = '', valued = '' }) {
 const PROGRAMS = {
   git: ([subcommand, ...args], context) => (Object.hasOwn(GIT, subcommand ?? '') ? GIT[subcommand](args, context) : null),
   gh: ([group, action, ...args]) => {
+    if (group === 'api') return ghApi(action === undefined ? [] : [action, ...args]);
     const name = `${group} ${action}`;
     return Object.hasOwn(GH, name) ? GH[name](args) : null;
   },
@@ -126,18 +141,32 @@ const GIT = {
   push,
 };
 
-// Без --jq и --template: через них видно окружение DSH.
+// Через env в --jq и через --template видно окружение DSH.
+const safeFilter = ({ found }) => !['--jq', '-q'].some((flag) => /env/i.test(found.get(flag) ?? ''));
 const GH_READ = {
-  flags: '--log --log-failed --comments -c --required --name-only',
-  valued: '--json --state -s --limit -L --job -j --branch -b --workflow -w --author -A --head -H --base -B --status',
+  flags: '--log --log-failed --comments -c --required --name-only --exit-status',
+  valued: '--jq -q --json --state -s --limit -L --job -j --branch -b --workflow -w --author -A --head -H --base -B --status',
 };
+const ghRead = (args) => {
+  const parsed = parse(args, GH_READ);
+  return parsed && safeFilter(parsed) ? READ : null;
+};
+const GH_READS = ['pr list', 'pr view', 'pr checks', 'pr diff', 'run list', 'run view', 'run watch', 'issue list', 'issue view', 'release list', 'release view', 'workflow list'];
+
+/** gh api только на чтение: без GET поля -f превратили бы запрос в изменяющий. */
+function ghApi(args) {
+  const parsed = parse(args, { flags: '--paginate --slurp -i --include', valued: '--jq -q -X --method -H --header -f --raw-field' });
+  if (parsed?.rest.length !== 1 || !safeFilter(parsed)) return null;
+  const { found, rest: [endpoint] } = parsed;
+  const methods = ['-X', '--method'].filter((flag) => found.has(flag)).map((flag) => found.get(flag));
+  const fields = found.has('-f') || found.has('--raw-field');
+  if (methods.some((method) => method !== 'GET') || (fields && methods.length === 0)) return null;
+  // Полный адрес увёл бы на другой сервер, graphql умеет менять, заголовок может подменить метод.
+  return /:\/\/|^\/?graphql/i.test(endpoint) || args.some((arg) => /override/i.test(arg)) ? null : READ;
+}
+
 const GH = {
-  'pr list': readOnly(GH_READ),
-  'pr view': readOnly(GH_READ),
-  'pr checks': readOnly(GH_READ),
-  'pr diff': readOnly(GH_READ),
-  'run list': readOnly(GH_READ),
-  'run view': readOnly(GH_READ),
+  ...Object.fromEntries(GH_READS.map((name) => [name, ghRead])),
   'pr create': (args) => {
     const parsed = parse(args, { flags: '--draft -d --fill -f', valued: '--title -t --body -b --base -B --head -H --label -l' });
     return parsed?.rest.length === 0 ? needs('open_pr') : null;
