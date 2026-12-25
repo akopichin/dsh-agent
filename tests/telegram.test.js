@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import http from 'node:http';
 import { test } from 'node:test';
 
 import { split, toHtml } from '../src/telegram-format.js';
+import { MENU } from '../src/telegram-menu.js';
 import { Telegram } from '../src/telegram.js';
 
 /** Поддельный Bot API: answer(method, params) возвращает тело ответа или null, чтобы оборвать соединение. */
@@ -104,4 +106,16 @@ test('файл скачивается по ссылке из getFile, ошибк
   assert.equal((await telegram.download('f', signal())).toString(), 'байты');
   server.broken = true;
   await assert.rejects(telegram.download('f', signal()), (error) => /404/.test(error.message) && !error.message.includes('СЕКРЕТ'));
+});
+
+test('меню команд получает только владелец, в нём все команды и ничего лишнего', async (t) => {
+  const { telegram, calls } = await serve(t, () => ok());
+  await telegram.setMenu(MENU, signal());
+  assert.equal(calls[0].method, 'setMyCommands');
+  assert.deepEqual(calls[0].params.scope, { type: 'chat', chat_id: 7 });
+  const plugin = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+  const handled = [...plugin.matchAll(/^ {4}'\/(\w+)':/gm)].map(([, name]) => name);
+  // Этих двух в таблице команд нет: /status разбирает чат, /clodik сам помощник.
+  assert.deepEqual(MENU.map(({ command }) => command).sort(), [...new Set([...handled, 'status', 'clodik'])].sort());
+  for (const { command, description } of MENU) assert.ok(/^[a-z\d_]{1,32}$/.test(command) && description.length <= 256);
 });

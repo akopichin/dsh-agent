@@ -20,6 +20,7 @@ import { Reports } from './src/reports.js';
 import { transcribe } from './src/speech.js';
 import { Store } from './src/store.js';
 import { Tasks } from './src/tasks.js';
+import { MENU } from './src/telegram-menu.js';
 import { Telegram } from './src/telegram.js';
 import { describe, describeAgents, describeTask } from './src/tools.js';
 import { Watcher } from './src/watcher.js';
@@ -175,5 +176,6 @@ function start(ctx, root, config, log) {
   tasks.start();
   watcher.start();
   reports.start();
+  telegram.setMenu(MENU, stop.signal).catch((error) => { if (!stop.signal.aborted) log(`меню команд: ${error.message}`); });
   bridge.run(stop.signal).catch((error) => log(`чат остановился: ${error.message}`));
 }

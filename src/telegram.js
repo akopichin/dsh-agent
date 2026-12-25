@@ -84,6 +84,11 @@ export class Telegram {
     return Buffer.from(await response.arrayBuffer());
   }
 
+  /** Меню по «/» видит только владелец. commands: [{ command, description }]. */
+  async setMenu(commands, signal) {
+    await this.#persist('setMyCommands', { commands, scope: { type: 'chat', chat_id: this.#chatId } }, signal);
+  }
+
   /** Набор реакций задаёт Telegram, песочных часов в нём нет. */
   async react(messageId, emoji = '👀') {
     await this.#decorate('setMessageReaction', { message_id: messageId, reaction: [{ type: 'emoji', emoji }] });
