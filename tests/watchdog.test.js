@@ -168,3 +168,28 @@ test('после трёх запусков за час сторож сдаётс
   crash(1);
   assert.equal(env.opened(), 4);
 });
+
+test('/restart: DSH перезапускается один раз и не идёт в счёт падений', (t) => {
+  const env = setup(t);
+  env.beat();
+  fs.mkdirSync(env.file('watchdog'));
+  fs.writeFileSync(env.file('watchdog/starts'), Array(3).fill(`${Math.floor(Date.now() / 1000)}\n`).join(''));
+  env.ps(env.window + env.plugins());
+  fs.writeFileSync(env.file('restart'), '');
+  env.run();
+  assert.equal(env.read('killed'), 'kill -9\n');
+  assert.equal(env.opened(), 1);
+  assert.deepEqual(env.told(), ['🔁 Ты попросил перезапустить DSH. Поднял его снова.']);
+  env.run(3);
+  assert.equal(env.opened(), 1);
+  assert.equal(fs.existsSync(env.file('watchdog/gave-up')), false);
+});
+
+test('/restart: закрытый владельцем DSH сторож не открывает', (t) => {
+  const env = setup(t);
+  env.beat();
+  env.close();
+  fs.writeFileSync(env.file('restart'), '');
+  env.run(2);
+  assert.equal(env.opened(), 0);
+});

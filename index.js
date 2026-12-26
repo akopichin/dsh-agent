@@ -19,6 +19,7 @@ import { CLAUDE_MARK, Mailbox } from './src/mailbox.js';
 import { Memory } from './src/memory.js';
 import { ownerFile } from './src/owner-file.js';
 import { Reports } from './src/reports.js';
+import { Restart } from './src/restart.js';
 import { transcribe } from './src/speech.js';
 import { Store } from './src/store.js';
 import { agentName, Tasks } from './src/tasks.js';
@@ -146,6 +147,11 @@ function start(ctx, root, config, log) {
     await telegram.sendFile(found, task ? `🤖 ${agentName(task)}: ${caption}` : caption, signal, { asFile });
     return `Отправлено владельцу в Telegram: ${path.basename(found)}`;
   };
+  const restart = new Restart({
+    root,
+    running: () => store.commandsIn('running').map(({ command }) => command),
+    tell: (text) => telegram.send(text, stop.signal).catch((error) => { if (!stop.signal.aborted) log(`перезапуск: ${error.message}`); }),
+  });
   const commands = {
     '/claude': (text) => mailbox.send(text),
     '/list': () => describeAgents(tasks.agents(), mailbox.listening),
@@ -156,6 +162,7 @@ function start(ctx, root, config, log) {
     '/log': (task) => (task ? tasks.log(task) : 'Нужен номер агента, он есть в /list: /log 3'),
     '/memory': () => memory.list(),
     '/agreements': () => host.agreements(),
+    '/restart': (word) => restart.ask(word),
     '/stop': () => { tasks.paused = true; return 'Новых поручений не будет, начатое доделают. Продолжить: /start_work'; },
     '/start_work': () => { tasks.paused = false; return 'Поручения снова разрешены.'; },
   };
@@ -178,6 +185,7 @@ function start(ctx, root, config, log) {
     stopHeartbeat();
     stop.abort();
     brain.close();
+    restart.close();
     mailbox.close();
     await Promise.all([tasks.close(), host.close(), watcher.close(), reports.close()]);
     store.close();

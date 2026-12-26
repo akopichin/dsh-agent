@@ -2,6 +2,7 @@
 # Сторож DSH: launchd запускает его раз в минуту. Ставит и убирает его install-watchdog.sh.
 # Плагин пишет heartbeat (отметка в мс, pid, приложение, сколько задач не закончено, файлы токена
 # и чата, адрес Telegram), а когда его выключают как положено, создаёт closed.
+# Файл restart означает, что владелец попросил перезапуск.
 set -u
 root=${1:-$HOME/.dsh-agent}
 hang_checks=${2:-60}
@@ -46,6 +47,10 @@ start_dsh() {
   stop_if_too_often "$1"
   { recent_starts; echo "$now"; } > "$state/starts.new"
   mv "$state/starts.new" "$state/starts"
+  open_dsh "$1"
+}
+
+open_dsh() {
   echo 0 > "$state/unchanged"
   if open -g "$app"; then tell "🔁 $1 Поднял его снова."; else tell "🆘 $1 Запустить его не получилось."; fi
   exit 0
@@ -54,10 +59,14 @@ start_dsh() {
 # Закрывает DSH, только если его можно открыть снова.
 restart_dsh() {
   stop_if_too_often "$1"
+  kill_dsh
+  start_dsh "$1"
+}
+
+kill_dsh() {
   echo "$mark" > "$state/restarted"
   pgrep -f "^$app_pattern/Contents/" | xargs kill -9
   sleep 2
-  start_dsh "$1"
 }
 
 # Помощника в DSH нет, сказать о закрытии некому. Когда помощник запустится, он удалит closed сам.
@@ -85,6 +94,13 @@ fi
 
 # Плагин выключили в работающем DSH.
 [ -f "$root/closed" ] && exit 0
+
+# Владелец написал боту /restart. Это не падение, поэтому в счёт трёх запусков не идёт.
+if [ -f "$root/restart" ]; then
+  rm -f "$root/restart"
+  kill_dsh
+  open_dsh "Ты попросил перезапустить DSH."
+fi
 
 # Считает проверки, а не время: пока Mac спит, проверок нет.
 if [ "$mark" = "$(saved mark)" ]; then unchanged=$(($(saved unchanged) + 1)); else unchanged=0; fi
