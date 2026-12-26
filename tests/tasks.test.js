@@ -426,6 +426,22 @@ test('Codex работает сам, с ограниченными правам�
   assert.ok(env.tasks.isCodex('ведущий1'), 'после задачи ограничения остаются');
 });
 
+test('файл владельцу шлют Codex и его подагент, остальное подагенту закрыто', async (t) => {
+  const env = setup(t);
+  const task = await env.begin('codex');
+  const sent = [];
+  const sendFile = async ({ file }, { id }) => { sent.push([file, id]); return 'Отправлено'; };
+  const codex = Object.fromEntries(toolsFor('codex', { tasks: env.tasks, host: env.host, watcher: env.watcher, sendFile }).map((tool) => [tool.name, tool]));
+  const from = (id) => ({ agent: { session: { id } } });
+  const send = (file, id) => codex.send_file.execute({ file, caption: '', as_file: false }, from(id));
+
+  await send('a.png', 'ведущий1');
+  await send('b.mp4', 'под-ведущий1');
+  assert.deepEqual(sent, [['a.png', task.id], ['b.mp4', task.id]]);
+  await assert.rejects(send('c.png', 'чужой'));
+  await assert.rejects(codex.task_finish.execute({ ok: true, result: 'x' }, from('под-ведущий1')));
+});
+
 test('без ограничения прав Codex не начинает', async (t) => {
   const env = setup(t);
   env.sessions.noRights = true;

@@ -173,6 +173,11 @@ export class Tasks {
     return this.#active(this.#store.taskOfLeader(sessionId));
   }
 
+  /** Активная задача этого ведущего или его подагента. */
+  ofWorker(sessionId) {
+    return this.ofLeader(this.#background.rootOf(sessionId));
+  }
+
   message(id, text) {
     const task = this.#active(this.#store.task(id));
     this.#store.setWaitsOwner(task.id, false);

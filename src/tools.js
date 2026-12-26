@@ -125,10 +125,12 @@ function tool(name, description, properties, run) {
   };
 }
 
+/** Файл может отправить и подагент, остальным распоряжается только тот, кто ведёт задачу. */
 function forLeader(tasks, definition) {
+  const taskOf = (sessionId) => (definition.name === 'send_file' ? tasks.ofWorker(sessionId) : tasks.ofLeader(sessionId));
   return {
     ...definition,
-    execute: async (args, exec) => definition.execute(args, exec, tasks.ofLeader(exec.agent.session.id)),
+    execute: async (args, exec) => definition.execute(args, exec, taskOf(exec.agent.session.id)),
   };
 }
 
