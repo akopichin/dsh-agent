@@ -73,3 +73,25 @@ test('файл от Claude ждёт сеть и уходит один раз, о
   assert.deepEqual(fs.readdirSync(path.join(folder, 'to-owner')), []);
   assert.ok(fs.existsSync(picture));
 });
+
+test('команда от Claude доходит целиком, отказ возвращается с пометкой и не повторяется', async (t) => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'mail-'));
+  const orders = [];
+  const mailbox = new Mailbox({
+    folder,
+    toMac: async (order) => { orders.push(order); if (order.repo === '/нет') throw new Error('Нет папки'); },
+    pollMs: 5,
+  });
+  t.after(() => { mailbox.close(); fs.rmSync(folder, { recursive: true, force: true }); });
+  const claude = (...args) => execFileSync('sh', [SCRIPT, ...args], { env: { ...process.env, DSH_AGENT_MAIL: folder }, encoding: 'utf8' });
+
+  claude('run', '~/work/мой проект', 'echo "$HOME" \\n && \\\ndate');
+  claude('run', '/нет', 'date');
+  await sleep(60);
+  assert.deepEqual(orders.sort((a, b) => b.repo.localeCompare(a.repo)), [
+    { repo: '~/work/мой проект', command: 'echo "$HOME" \\n && \\\ndate' },
+    { repo: '/нет', command: 'date' },
+  ]);
+  assert.equal(claude('wait'), 'От плагина, не от владельца:\n│ [команда на Mac, не принята]\n│ \n│ $ date\n│ \n│ Нет папки\n');
+  assert.deepEqual(fs.readdirSync(path.join(folder, 'to-mac')), []);
+});

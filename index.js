@@ -85,7 +85,8 @@ function start(ctx, root, config, log) {
     telegram,
     base: cwd,
     notifyLeader: (task, text) => tasks.notifyLeader(task, text),
-    taskFolder: ({ id }) => path.join(root, 'tasks', id),
+    notifyClaude: (text) => mailbox.report(text),
+    taskFolder: ({ id }) => path.join(root, 'tasks', id ?? 'claude'),
     log,
   });
   const watcher = new Watcher({
@@ -134,6 +135,7 @@ function start(ctx, root, config, log) {
     folder: mail,
     toOwner: (text) => telegram.send(`${CLAUDE_MARK} ${text}`, stop.signal),
     sendFile: (file, caption) => telegram.sendFile(file, `${CLAUDE_MARK} ${caption}`, stop.signal),
+    toMac: (order) => host.runForClaude(order),
     toAgent: (text) => tasks.notifyMain(`📨 От Claude, не от владельца:\n\n${text}`),
     log,
   });

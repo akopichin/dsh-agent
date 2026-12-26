@@ -5,6 +5,7 @@ import path from 'node:path';
 import { classify, habit } from './host-command.js';
 import { execute } from './host-process.js';
 import { readJson } from './json-file.js';
+import { CLAUDE_MARK } from './mailbox.js';
 
 const GIT_TIMEOUT_MS = 30_000;
 const COMMAND_TIMEOUT_MS = 10 * 60_000;
@@ -30,14 +31,19 @@ const ONCE = { key: 'once', label: 'Разрешить один раз' };
 const TASK = { key: 'task', label: 'До конца задачи' };
 const ALWAYS_EXACT = 'Всегда именно эту команду';
 const REJECT = { key: 'reject', label: 'Отклонить' };
+const FOR_CLAUDE = [{ key: 'once', label: 'Выполнить' }, REJECT];
 const AGREE = [{ key: 'yes', label: 'Да' }, { key: 'reject', label: 'Нет' }];
 
-/** Команды на Mac: безопасные выполняет сразу, на остальные нужна договорённость или кнопка владельца. */
+/**
+ * Команды на Mac: безопасные выполняет сразу, на остальные нужна договорённость или кнопка владельца.
+ * Команды Claude из почты идут без задачи (task: null), и кнопка нужна на каждую.
+ */
 export class Host {
   #store;
   #telegram;
   #base;
   #notifyLeader;
+  #notifyClaude;
   #taskFolder;
   #log;
   #timeoutMs;
@@ -45,12 +51,13 @@ export class Host {
   #running = new Set();
   #reminder;
 
-  /** base: папка, внутри которой лежат все проекты. notifyLeader(task, текст), taskFolder(task): папка данных задачи. */
-  constructor({ store, telegram, base, notifyLeader, taskFolder, log = () => {}, timeoutMs = COMMAND_TIMEOUT_MS }) {
+  /** base: папка, внутри которой лежат все проекты. notifyLeader(task, текст), notifyClaude(текст), taskFolder(task): папка данных задачи, у Claude id пуст. */
+  constructor({ store, telegram, base, notifyLeader, notifyClaude, taskFolder, log = () => {}, timeoutMs = COMMAND_TIMEOUT_MS }) {
     this.#store = store;
     this.#telegram = telegram;
     this.#base = fs.realpathSync(base);
     this.#notifyLeader = notifyLeader;
+    this.#notifyClaude = notifyClaude;
     this.#taskFolder = taskFolder;
     this.#log = log;
     this.#timeoutMs = timeoutMs;
@@ -96,17 +103,13 @@ export class Host {
     const verdict = classify(command, await this.#names(folder, /\bpush\b/.test(command)));
     if (verdict.refuse) throw new Error(verdict.refuse);
     const plan = await this.#pin(folder, verdict);
-    const question = await this.#commandQuestion(task, folder, command, plan);
-    if (question.length > QUESTION_LIMIT) throw new Error('Команда слишком длинная, владелец не сможет её прочитать. Раздели её');
+    const question = await this.#commandQuestion(`🔐 Выполнить на Mac? Задача «${task.title}»`, folder, command, plan);
+    checkLength(question);
     // Пока читали репозиторий, многое могло измениться.
     this.#refuseWhenPaused();
     if (this.#store.task(task.id).status !== 'active') throw new Error('Задача уже остановлена');
-    for (const other of this.#open(task.id).filter((open) => open.folder === folder && open.command === command)) {
-      const same = JSON.stringify(other.plan) === JSON.stringify(plan);
-      if (same) return other.state === 'running' ? 'Эта команда уже выполняется, вывод придёт сам.' : 'Об этой команде я уже спросил, жду владельца.';
-      // Появился новый коммит: вопрос о старом больше не нужен.
-      if (this.#store.moveCommand(other.id, 'waiting', 'rejected') && other.message !== null) this.#telegram.removeButtons(other.message);
-    }
+    const same = this.#sameOpen(task.id, folder, command, plan);
+    if (same) return same.state === 'running' ? 'Эта команда уже выполняется, вывод придёт сам.' : 'Об этой команде я уже спросил, жду владельца.';
     const allowed = plan.needs.every((action) => this.#store.isGranted({ task: task.id, repo: repoId, action, commands: [command, habit(command)] }));
     const saved = this.#store.addCommand({ task: task.id, repo: repoId, folder, command, plan, question, state: allowed ? 'running' : 'waiting' });
     if (allowed) {
@@ -115,6 +118,28 @@ export class Host {
     }
     this.#track(this.#show(this.#asQuestion(saved)));
     return 'Нужно разрешение владельца, я уже спросил. Закончи ответ: решение и вывод придут отдельной репликой.';
+  }
+
+  /** Команда от Claude: договорённости и /stop на неё не действуют, решает только кнопка. */
+  async runForClaude({ repo, command }) {
+    const { folder, id: repoId } = await this.#repo(repo);
+    const verdict = classify(command, await this.#names(folder, /\bpush\b/.test(command)));
+    if (verdict.refuse) throw new Error(verdict.refuse);
+    const plan = await this.#pin(folder, { ...verdict, needs: verdict.needs.length > 0 ? verdict.needs : ['ask'] });
+    const question = await this.#commandQuestion(`${CLAUDE_MARK} 🔐 выполнить на Mac?`, folder, command, plan);
+    checkLength(question);
+    if (this.#sameOpen(null, folder, command, plan)) return;
+    this.#track(this.#show(this.#asQuestion(this.#store.addCommand({ task: null, repo: repoId, folder, command, plan, question, state: 'waiting' }))));
+  }
+
+  /** Такая же команда, которая ещё ждёт или выполняется. */
+  #sameOpen(taskId, folder, command, plan) {
+    for (const other of this.#open(taskId).filter((open) => open.folder === folder && open.command === command)) {
+      if (JSON.stringify(other.plan) === JSON.stringify(plan)) return other;
+      // Появился новый коммит: вопрос о старом больше не нужен.
+      if (this.#store.moveCommand(other.id, 'waiting', 'rejected') && other.message !== null) this.#telegram.removeButtons(other.message);
+    }
+    return null;
   }
 
   /** Предлагает владельцу договорённость. task: null означает постоянную. */
@@ -287,7 +312,9 @@ export class Host {
   }
 
   #reply({ task, command }, outcome, text) {
-    this.#notifyLeader(this.#store.task(task), `[команда на Mac, ${outcome}]\n\n$ ${command}\n\n${text}`);
+    const report = `[команда на Mac, ${outcome}]\n\n$ ${command}\n\n${text}`;
+    if (task === null) this.#notifyClaude(report);
+    else this.#notifyLeader(this.#store.task(task), report);
   }
 
   #tell(text) {
@@ -381,7 +408,7 @@ export class Host {
     return { argv: [...argv, '--match-head-commit', sha], needs, push, pr: { title, sha, base } };
   }
 
-  async #commandQuestion(task, folder, command, { needs, push, pr, removed = [], head }) {
+  async #commandQuestion(title, folder, command, { needs, push, pr, removed = [], head }) {
     if (needs.length === 0) return command;
     const origin = push.length > 0 || removed.length > 0 ? await this.#read(folder, 'remote', 'get-url', '--push', 'origin') : null;
     const changes = [
@@ -391,13 +418,18 @@ export class Host {
       ...(pr ? [`PR «${pr.title}» → ${pr.base}, коммит ${short(pr.sha)}`] : []),
     ];
     const place = [`Папка: ${folder}`, `Сейчас в ней: ${head.branch}, ${short(head.sha)} «${head.title}»`, origin && `Сервер: ${origin}`].filter(Boolean).join('\n');
-    return [`🔐 Выполнить на Mac? Задача «${task.title}»`, command, changes.join('\n'), place].filter(Boolean).join('\n\n');
+    return [title, command, changes.join('\n'), place].filter(Boolean).join('\n\n');
   }
 }
 
 const short = (sha) => sha.slice(0, 8);
 
-function commandOptions({ command, plan: { argv, needs } }) {
+function checkLength(question) {
+  if (question.length > QUESTION_LIMIT) throw new Error('Команда слишком длинная, владелец не сможет её прочитать. Раздели её');
+}
+
+function commandOptions({ task, command, plan: { argv, needs } }) {
+  if (task === null) return FOR_CLAUDE;
   if (needs.every((action) => EASY.includes(action))) return [ONCE, TASK, REJECT];
   if (argv !== null && needs.length === 1 && needs[0] === 'ask') {
     const kind = habit(command);

@@ -1,6 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 
+const COMMANDS = `
+  CREATE TABLE IF NOT EXISTS commands (
+    id TEXT PRIMARY KEY, task TEXT REFERENCES tasks(id), repo TEXT NOT NULL, folder TEXT NOT NULL, command TEXT NOT NULL,
+    plan TEXT NOT NULL, question TEXT NOT NULL, state TEXT NOT NULL, asked_at INTEGER NOT NULL, reminded INTEGER NOT NULL DEFAULT 0, message INTEGER
+  );`;
 const SCHEMA = `
   CREATE TABLE IF NOT EXISTS tasks (
     id TEXT PRIMARY KEY, title TEXT NOT NULL, cwd TEXT NOT NULL,
@@ -10,10 +15,7 @@ const SCHEMA = `
     id TEXT PRIMARY KEY, task TEXT REFERENCES tasks(id), target TEXT NOT NULL, text TEXT NOT NULL,
     clodik TEXT, state TEXT NOT NULL DEFAULT 'new'
   );
-  CREATE TABLE IF NOT EXISTS commands (
-    id TEXT PRIMARY KEY, task TEXT NOT NULL REFERENCES tasks(id), repo TEXT NOT NULL, folder TEXT NOT NULL, command TEXT NOT NULL,
-    plan TEXT NOT NULL, question TEXT NOT NULL, state TEXT NOT NULL, asked_at INTEGER NOT NULL, reminded INTEGER NOT NULL DEFAULT 0, message INTEGER
-  );
+  ${COMMANDS}
   CREATE TABLE IF NOT EXISTS grants (
     id TEXT PRIMARY KEY, task TEXT REFERENCES tasks(id), repo TEXT NOT NULL, actions TEXT NOT NULL, command TEXT,
     question TEXT NOT NULL, state TEXT NOT NULL, message INTEGER
@@ -36,6 +38,7 @@ const TASKS = 'SELECT rowid AS number, * FROM tasks';
  * Задачи и реплики для главного (main) и ведущих (leader). Задачу ведёт сам Codex (worker: codex) или ведущий вместе с clodik.
  * Состояния реплики: new, sent (лежит в очереди сессии DSH), seen (сессия взяла её в работу).
  * Состояния команды для Mac: waiting (ждёт кнопки), running, done, failed, rejected, unclear (сбой посреди выполнения).
+ * task пуст у команды от Claude из почты.
  * Договорённость: waiting, active, closed. task пуст у постоянной, command задан у «всегда разрешать такую».
  * clodik: дословные слова clodik, если реплика их принесла.
  */
@@ -50,6 +53,9 @@ export class Store {
     // Задачи прежних версий все вёл clodik.
     const known = this.#all('PRAGMA table_info(tasks)').some(({ name }) => name === 'worker');
     if (!known) this.#db.exec("ALTER TABLE tasks ADD COLUMN worker TEXT NOT NULL DEFAULT 'clodik'");
+    // Раньше команда без задачи была невозможна, а снять NOT NULL в SQLite можно, только пересоздав таблицу.
+    const strict = this.#all('PRAGMA table_info(commands)').some((column) => column.name === 'task' && column.notnull);
+    if (strict) this.#db.exec(`BEGIN; ALTER TABLE commands RENAME TO old_commands; ${COMMANDS} INSERT INTO commands SELECT * FROM old_commands; DROP TABLE old_commands; COMMIT`);
   }
 
   /** Задача и её первое поручение появляются вместе: сбой не оставит задачу без дела. */

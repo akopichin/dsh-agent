@@ -4,9 +4,10 @@
 #   claude-mail.sh owner "текст"     ответ владельцу в Telegram
 #   claude-mail.sh agent "текст"     сообщение помощнику
 #   claude-mail.sh file файл "подпись"  файл, картинка или видео владельцу, до 50 МБ
+#   claude-mail.sh run папка "команда"  выполнить на Mac, когда владелец нажмёт кнопку; итог придёт в wait
 set -eu
 mail=${DSH_AGENT_MAIL:-$(cd "$(dirname "$0")" && pwd)/mail}
-mkdir -p "$mail/to-claude" "$mail/to-owner" "$mail/to-agent" "$mail/read"
+mkdir -p "$mail/to-claude" "$mail/to-owner" "$mail/to-agent" "$mail/to-mac" "$mail/read"
 
 case ${1:-} in
   wait)
@@ -27,11 +28,15 @@ case ${1:-} in
     file=$mail/to-$1/$(date +%s)-$$
     printf '%s\n' "$2" > "$file.new"
     mv "$file.new" "$file.txt" ;;
+  run)
+    file=$mail/to-mac/$(date +%s)-$$
+    printf '%s\n%s\n' "$2" "$3" > "$file.new"
+    mv "$file.new" "$file.txt" ;;
   file)
     file=$mail/to-owner/$(date +%s)-$$
     mkdir "$file.file"
     cp "$2" "$file.file/"
     printf '%s\n' "${3:-}" > "$file.new"
     mv "$file.new" "$file.caption" ;;
-  *) sed -n '2,6p' "$0"; exit 1 ;;
+  *) sed -n '2,7p' "$0"; exit 1 ;;
 esac

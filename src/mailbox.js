@@ -9,7 +9,7 @@ export const CLAUDE_MARK = '💬 Claude:';
 
 /**
  * Переписка с Claude, который работает в другом контейнере: общего у них только папка.
- * to-claude читает claude-mail.sh, to-owner уходит владельцу, to-agent помощнику.
+ * to-claude читает claude-mail.sh, to-owner уходит владельцу, to-agent помощнику, to-mac выполняется на Mac с его разрешения.
  */
 export class Mailbox {
   #folder;
@@ -20,10 +20,10 @@ export class Mailbox {
   #pollMs;
   #lastProblem = '';
 
-  /** toOwner(текст), toAgent(текст) и sendFile(файл, подпись): сообщения удаляются, когда они закончились без ошибки. */
-  constructor({ folder, toOwner, toAgent, sendFile, log = () => {}, pollMs = POLL_MS }) {
+  /** toOwner(текст), toAgent(текст), toMac({ repo, command }) и sendFile(файл, подпись): сообщения удаляются, когда они закончились без ошибки. */
+  constructor({ folder, toOwner, toAgent, toMac, sendFile, log = () => {}, pollMs = POLL_MS }) {
     this.#folder = folder;
-    this.#receivers = { 'to-owner': toOwner, 'to-agent': toAgent };
+    this.#receivers = { 'to-owner': toOwner, 'to-agent': toAgent, 'to-mac': (text) => this.#order(text, toMac) };
     this.#sendFile = sendFile;
     this.#log = log;
     this.#pollMs = pollMs;
@@ -38,10 +38,30 @@ export class Mailbox {
 
   send(text) {
     if (!text) throw new Error('напиши текст после /claude');
+    this.#put(text);
+    return this.listening ? '📨 Передал Claude.' : '📨 Положил Claude в ящик, но сейчас он не слушает. Прочитает, когда вернётся.';
+  }
+
+  /** Сообщение от самого плагина. Черта у каждой строки: вывод команды не сойдёт за слова владельца. */
+  report(text) {
+    this.#put(`От плагина, не от владельца:\n${text.replaceAll(/^/gm, '│ ')}`);
+  }
+
+  #put(text) {
     const file = path.join(this.#folder, 'to-claude', `${Date.now()}-${process.hrtime.bigint()}`);
     fs.writeFileSync(`${file}.new`, text);
     fs.renameSync(`${file}.new`, `${file}.txt`);
-    return this.listening ? '📨 Передал Claude.' : '📨 Положил Claude в ящик, но сейчас он не слушает. Прочитает, когда вернётся.';
+  }
+
+  /** Первая строка: папка проекта, дальше команда. Отказ получает Claude, повтор тут не поможет. */
+  async #order(text, toMac) {
+    const [repo, ...lines] = text.split('\n');
+    const command = lines.join('\n').trim();
+    try {
+      await toMac({ repo, command });
+    } catch (error) {
+      this.report(`[команда на Mac, не принята]\n\n$ ${command}\n\n${error.message}`);
+    }
   }
 
   /** Ждёт ли Claude сообщений прямо сейчас. */

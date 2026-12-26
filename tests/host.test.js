@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 
 import { Host } from '../src/host.js';
@@ -22,7 +23,7 @@ function setup(t, { timeoutMs } = {}) {
   git('init', '-q', '-b', 'main');
   git('remote', 'add', 'origin', path.join(root, 'origin.git'));
   const commit = (text) => { git('commit', '-q', '--allow-empty', '-m', text); return git('rev-parse', 'HEAD'); };
-  const env = { root, base, repo, git, commit, replies: [], sent: [], removed: [], asked: [] };
+  const env = { root, base, repo, git, commit, replies: [], claude: [], sent: [], removed: [], asked: [] };
   commit('начало');
   git('push', '-q', 'origin', 'main');
   git('switch', '-q', '-c', 'feat');
@@ -37,7 +38,7 @@ function setup(t, { timeoutMs } = {}) {
   };
   env.open = () => {
     env.store = new Store(path.join(root, 'state.db'));
-    env.host = new Host({ store: env.store, telegram, base, timeoutMs, notifyLeader: (task, text) => env.replies.push(text), taskFolder: ({ id }) => path.join(root, 'tasks', id), log: (text) => env.replies.push(`СБОЙ ${text}`) });
+    env.host = new Host({ store: env.store, telegram, base, timeoutMs, notifyLeader: (task, text) => env.replies.push(text), notifyClaude: (text) => env.claude.push(text), taskFolder: ({ id }) => path.join(root, 'tasks', id ?? 'claude'), log: (text) => env.replies.push(`СБОЙ ${text}`) });
     env.host.start();
   };
   env.close = async () => { await env.host.close(); env.store.close(); };
@@ -45,6 +46,7 @@ function setup(t, { timeoutMs } = {}) {
   env.task = env.store.createTask({ title: 'проба', cwd: repo, worker: 'codex' }, 'дело');
   env.remote = (ref) => execFileSync('git', ['ls-remote', path.join(root, 'origin.git'), ref], { encoding: 'utf8' }).split('\t')[0];
   env.run = (command) => env.host.run(env.task, { repo, command });
+  env.order = (command) => env.host.runForClaude({ repo, command });
   env.press = (index, key) => env.host.decide(env.asked[index].buttons[0].data.split(':')[1], key);
   t.after(async () => { await env.close(); fs.rmSync(root, { recursive: true, force: true }); });
   return env;
@@ -364,4 +366,74 @@ test('теги не уходят вместе с веткой, непривыч�
   await wait(() => env.replies.length === 1);
   assert.equal(env.remote('refs/heads/feat'), env.sha);
   assert.equal(env.remote('refs/tags/v3'), '');
+});
+
+test('команда Claude: кнопка на каждую, уходит показанный коммит, итог получает Claude', async (t) => {
+  const env = setup(t);
+  env.store.paused = true;
+  await env.order('git push origin feat');
+  await env.order('git push origin feat');
+  await wait(() => env.asked.length === 1);
+  assert.match(env.asked[0].text, new RegExp(`^💬 Claude: 🔐[^]*git push origin feat\\n\\nrefs/heads/feat ← ${env.sha.slice(0, 8)} «новое»`));
+  assert.deepEqual(env.asked[0].buttons.map(({ label }) => label), ['Выполнить', 'Отклонить']);
+  assert.equal(env.press(0, 'task'), false);
+  assert.equal(env.remote('refs/heads/feat'), '');
+  env.commit('ещё новее');
+  assert.equal(env.press(0, 'once'), true);
+  await wait(() => env.claude.length === 1);
+  assert.equal(env.remote('refs/heads/feat'), env.sha);
+  assert.match(env.claude[0], /^\[команда на Mac, код 0\]/);
+  assert.deepEqual(env.replies, []);
+  assert.equal(fs.readdirSync(path.join(env.root, 'tasks', 'claude', 'commands')).length, 1);
+});
+
+test('команда Claude: договорённости не действуют, чтение тоже спрашивает, отказ и запрет доходят', async (t) => {
+  const env = setup(t);
+  await env.host.propose(null, env.repo, ['push_branch']);
+  await wait(() => env.asked.length === 1);
+  env.press(0, 'yes');
+  await env.order('git push origin feat');
+  await wait(() => env.asked.length === 2);
+  await env.order('git status');
+  await wait(() => env.asked.length === 3);
+  assert.deepEqual(env.asked[2].buttons.map(({ label }) => label), ['Выполнить', 'Отклонить']);
+  env.press(1, 'reject');
+  assert.match(env.claude[0], /владелец отклонил/);
+  assert.equal(env.remote('refs/heads/feat'), '');
+  await assert.rejects(env.order('git push -f origin main'), /запрещены всегда/);
+});
+
+test('команда Claude: сменился коммит или перезапустился DSH', async (t) => {
+  const env = setup(t);
+  await env.order('echo привет');
+  await wait(() => env.asked.length === 1);
+  env.commit('ещё новее');
+  env.press(0, 'once');
+  await wait(() => env.claude.length === 1);
+  assert.match(env.claude[0], /не выполнена[^]*сменился коммит/);
+  await env.order('echo привет');
+  await wait(() => env.asked.length === 2);
+  await env.close();
+  env.open();
+  env.press(1, 'once');
+  await wait(() => env.claude.length === 2);
+  assert.match(env.claude[1], /код 0[^]*привет/);
+});
+
+test('база прежней версии: старые команды остаются, команда без задачи принимается', async (t) => {
+  const env = setup(t);
+  await env.run('git push origin feat');
+  await wait(() => env.asked.length === 1);
+  await env.close();
+  const db = new DatabaseSync(path.join(env.root, 'state.db'));
+  const { sql } = db.prepare("SELECT sql FROM sqlite_master WHERE name = 'commands'").get();
+  db.exec(`ALTER TABLE commands RENAME TO new_commands; ${sql.replace('task TEXT REFERENCES', 'task TEXT NOT NULL REFERENCES')}; INSERT INTO commands SELECT * FROM new_commands; DROP TABLE new_commands`);
+  db.close();
+  env.open();
+  assert.deepEqual(env.host.pending().map(({ text }) => text), [env.asked[0].text]);
+  await env.order('git push origin feat');
+  await wait(() => env.asked.length === 2);
+  env.press(0, 'once');
+  await wait(() => env.replies.length === 1);
+  assert.equal(env.remote('refs/heads/feat'), env.sha);
 });
