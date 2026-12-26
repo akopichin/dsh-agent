@@ -11,6 +11,7 @@ import { ClodikChannel } from './src/clodik-channel.js';
 import { guardCodex } from './src/codex-guard.js';
 import { keepHeartbeat } from './src/heartbeat.js';
 import { fixImageLimit } from './src/image-limit.js';
+import { keepFile } from './src/inbox.js';
 import { desktopApi } from './src/desktop-api.js';
 import { Host } from './src/host.js';
 import { execute } from './src/host-process.js';
@@ -177,6 +178,8 @@ function start(ctx, root, config, log) {
     tasks,
     show: showMain,
     decide: (id, key) => host.decide(id, key),
+    // Папку mail видит и Claude из контейнера.
+    keepFile: (id, name, data) => keepFile(path.join(mail, 'files'), id, name, data),
     transcribe: (audio, signal) => transcribe(audio, { model: path.join(root, 'whisper.bin'), signal }),
     log,
   });

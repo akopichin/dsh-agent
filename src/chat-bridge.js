@@ -15,6 +15,8 @@ const MAIN_PRESET = 'dsh-agent-main';
 // Telegram гасит «печатает…» через 5 секунд.
 const TYPING_EVERY_MS = 4000;
 const PAGE_MESSAGES = 200;
+// Ограничение Telegram для ботов.
+const DOWNLOAD_LIMIT = 20_000_000;
 const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
 
 /** Чем закончился ответ, если не обычным образом. */
@@ -41,6 +43,8 @@ export class ChatBridge {
   #show;
   #transcribe;
   #decide;
+  #keepFile;
+  #album = {};
   #log;
   #retryDelayMs;
   #questions;
@@ -52,12 +56,13 @@ export class ChatBridge {
    * state: содержимое EMPTY_CHAT, save(state) записывает его на диск.
    * show(sessionId, папка) добавляет разговор в список Desktop, повтор безвреден.
    * transcribe(звук, signal) возвращает текст голосового.
+   * keepFile(номер сообщения, имя, данные) сохраняет присланный файл и возвращает путь.
    * decide(id, ответ) принимает решение по команде на Mac, false: вопрос уже закрыт.
    * tasks: получает seenByMain(id реплики), mainReady(), ownerAnswer(id задачи, вопрос, ответ), tell(номер, текст) и ofSession(id сессии).
    * commands: { '/имя': (параметр) => текст ответа }, работают без модели.
    * onEvent(событие) получает новые события сессии.
    */
-  constructor({ sessions, telegram, state, save, cwd, commands = {}, onEvent = () => {}, tasks, show = async () => {}, transcribe, decide = () => false, log = () => {}, retryDelayMs = 2000 }) {
+  constructor({ sessions, telegram, state, save, cwd, commands = {}, onEvent = () => {}, tasks, show = async () => {}, transcribe, keepFile, decide = () => false, log = () => {}, retryDelayMs = 2000 }) {
     this.#sessions = sessions;
     this.#telegram = telegram;
     this.#questions = new OwnerQuestions(telegram);
@@ -70,6 +75,7 @@ export class ChatBridge {
     this.#show = show;
     this.#transcribe = transcribe;
     this.#decide = decide;
+    this.#keepFile = keepFile;
     this.#log = log;
     this.#retryDelayMs = retryDelayMs;
   }
@@ -157,21 +163,27 @@ export class ChatBridge {
     const sound = message.voice ?? message.audio;
     const reacted = this.#telegram.react(message.message_id, sound ? '✍' : '👀');
     const { text } = message;
-    const image = imageOf(message);
-    if (image) return this.#receiveImage(updateId, message, image, signal);
+    const file = fileOf(message);
+    if (file) return this.#receiveFile(updateId, message, file, signal);
     if (sound) return this.#receiveVoice(updateId, message, sound.file_id, reacted, signal);
-    if (text === undefined) return this.#telegram.send('Понимаю текст, голосовые и картинки (JPEG, PNG, WebP, GIF).', signal);
+    if (text === undefined) return this.#telegram.send('Понимаю текст, голосовые, картинки, видео и файлы.', signal);
     if (text === '/start') return this.#telegram.send('На связи. Пиши сюда или в DSH Desktop, это один разговор.', signal);
     if (text === '/status') return this.#telegram.send(this.#status(), signal);
     if (text === '/heal' && !this.#busy) return this.#telegram.send('Сейчас нечего прерывать. Агента прерывает /heal с его номером из /list.', signal);
     // О прерванном ответе сообщит само событие turn/end.
     if (text === '/heal') return this.#sessions.cancel({ sessionId: this.#state.sessionId });
-    const [, command, argument] = COMMAND.exec(text) ?? [];
-    if (command && Object.hasOwn(this.#commands, command)) return this.#telegram.send(await this.#runCommand(command, argument), signal);
-    const [, agent] = AGENT_COMMAND.exec(command ?? '') ?? [];
-    if (agent) return this.#tellAgent(agent, argument, signal);
-    if (await this.#answerTask(message, text, signal) || this.#questions.takeText(message)) return undefined;
+    if (await this.#takeCommand(text, signal) || await this.#answerTask(message, text, signal) || this.#questions.takeText(message)) return undefined;
     return this.#prompt(`tg-${updateId}-${message.message_id}`, [{ type: 'text', text }], signal);
+  }
+
+  /** false: это не команда и не сообщение агенту по номеру. */
+  async #takeCommand(text, signal) {
+    const [, command, argument] = COMMAND.exec(text) ?? [];
+    const [, agent] = AGENT_COMMAND.exec(command ?? '') ?? [];
+    if (agent) await this.#tellAgent(agent, argument, signal);
+    else if (command && Object.hasOwn(this.#commands, command)) await this.#telegram.send(await this.#runCommand(command, argument), signal);
+    else return false;
+    return true;
   }
 
   async #tellAgent(number, text, signal) {
@@ -205,17 +217,29 @@ export class ChatBridge {
     return true;
   }
 
-  async #receiveImage(updateId, { message_id: messageId, caption }, { fileId, mediaType }, signal) {
+  /** Файл сохраняется на Mac, а его путь идёт вместе с подписью туда же, куда ушёл бы текст. Картинку помощник видит сам. */
+  async #receiveFile(updateId, message, { fileId, name, size = 0, mediaType }, signal) {
+    if (size > DOWNLOAD_LIMIT) return this.#telegram.send(`Файл ${name} больше 20 МБ, Telegram не отдаёт такие ботам. Раздели его или положи на Mac и пришли путь.`, signal);
     let data;
+    let file;
     try {
       data = await this.#telegram.download(fileId, signal);
+      file = this.#keepFile(message.message_id, name, data);
     } catch (error) {
       signal.throwIfAborted();
-      return this.#telegram.send(`Не смог скачать картинку: ${error.message}`, signal);
+      return this.#telegram.send(`Не смог получить файл ${name}: ${error.message}`, signal);
     }
-    const content = [{ type: 'image', mediaType, data: data.toString('base64') }];
-    if (caption) content.push({ type: 'text', text: caption });
-    return this.#prompt(`tg-${updateId}-${messageId}`, content, signal);
+    const text = [this.#captionOf(message), `📎 Файл от владельца: ${file}`].filter(Boolean).join('\n\n');
+    if (await this.#takeCommand(text, signal) || await this.#answerTask(message, text, signal)) return undefined;
+    if (!mediaType && this.#questions.takeText({ ...message, text })) return undefined;
+    const image = mediaType ? [{ type: 'image', mediaType, data: data.toString('base64') }] : [];
+    return this.#prompt(`tg-${updateId}-${message.message_id}`, [...image, { type: 'text', text }], signal);
+  }
+
+  /** В альбоме подписан только первый файл, а адресат (/claude, /3) у всех общий. */
+  #captionOf({ media_group_id: id, caption }) {
+    if (caption) this.#album = { id, address: /^\/(claude|\d+)(?=\s|$)/.exec(caption)?.[0] };
+    return caption ?? (id !== undefined && id === this.#album.id ? this.#album.address : undefined);
   }
 
   /** Распознанный текст показывается владельцу: ошибку распознавания должно быть видно. */
@@ -356,11 +380,14 @@ export class ChatBridge {
   }
 }
 
-/** Фотография приходит в нескольких размерах, последний самый большой. */
-const imageOf = ({ photo, document }) => {
-  if (photo) return { fileId: photo.at(-1).file_id, mediaType: 'image/jpeg' };
-  if (IMAGE_TYPES.includes(document?.mime_type)) return { fileId: document.file_id, mediaType: document.mime_type };
-  return null;
+/** Файл из сообщения. mediaType есть только у картинки, которую может посмотреть модель. */
+const fileOf = ({ photo, document, video, video_note: circle }) => {
+  // Фотография приходит в нескольких размерах, последний самый большой.
+  if (photo) return { fileId: photo.at(-1).file_id, name: 'photo.jpg', size: photo.at(-1).file_size, mediaType: 'image/jpeg' };
+  const file = document ?? video ?? circle;
+  if (!file) return null;
+  const mediaType = IMAGE_TYPES.find((type) => type === document?.mime_type);
+  return { fileId: file.file_id, name: file.file_name ?? (document ? 'file' : 'video.mp4'), size: file.file_size, mediaType };
 };
 
 const textOf = (content) => content.filter(({ type }) => type === 'text').map(({ text }) => text).join('\n\n');

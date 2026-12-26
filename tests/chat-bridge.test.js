@@ -106,7 +106,7 @@ function setup(t, sessions = new FakeSessions(), saved = { ...EMPTY_CHAT }, comm
   const telegram = new FakeTelegram();
   const stop = new AbortController();
   const env = { sessions, telegram, saved, stop: () => stop.abort() };
-  const bridge = new ChatBridge({ sessions, telegram, state: saved, save: (state) => { env.saved = state; }, cwd: '/w', commands, onEvent, tasks: { mainReady() {}, seenByMain() {}, ofSession: (id) => (id === 'codex' ? { number: 3, worker: 'codex', title: 'релиз' } : undefined), tell: async (...args) => { (env.told ??= []).push(args); if (args[0] === 7) throw new Error('Агент №7 сейчас не работает'); return `Передал №${args[0]}`; }, ownerAnswer: async (...args) => { env.answered = args; if (args[2] === 'поздно') throw new Error('Такой активной задачи нет'); return 'Передал clodik дословно.'; } }, show: async (...args) => { env.shown = args; }, transcribe: async (audio) => { if (`${audio}` === 'шум') throw new Error('нет программы'); return `${audio}`.trim(); }, decide: (...args) => { env.decided = args; return args[1] === 'once'; }, retryDelayMs: 1 });
+  const bridge = new ChatBridge({ sessions, telegram, state: saved, save: (state) => { env.saved = state; }, cwd: '/w', commands, onEvent, tasks: { mainReady() {}, seenByMain() {}, ofSession: (id) => (id === 'codex' ? { number: 3, worker: 'codex', title: 'релиз' } : undefined), tell: async (...args) => { (env.told ??= []).push(args); if (args[0] === 7) throw new Error('Агент №7 сейчас не работает'); return `Передал №${args[0]}`; }, ownerAnswer: async (...args) => { env.answered = args; if (args[2] === 'поздно') throw new Error('Такой активной задачи нет'); return 'Передал clodik дословно.'; } }, show: async (...args) => { env.shown = args; }, transcribe: async (audio) => { if (`${audio}` === 'шум') throw new Error('нет программы'); return `${audio}`.trim(); }, keepFile: (id, name) => `/mail/${id}/${name}`, decide: (...args) => { env.decided = args; return args[1] === 'once'; }, retryDelayMs: 1 });
   env.bridge = bridge;
   env.done = bridge.run(stop.signal);
   t.after(async () => { stop.abort(); await env.done; });
@@ -148,8 +148,8 @@ test('картинка уходит в DSH вместе с подписью, с�
   await wait(() => telegram.sent.length >= 2);
   const base64 = (text) => Buffer.from(text).toString('base64');
   assert.deepEqual(sessions.log.filter(({ type }) => type === 'user/message').map(({ data }) => data.content), [
-    [{ type: 'image', mediaType: 'image/jpeg', data: base64('крупная') }, { type: 'text', text: 'что тут?' }],
-    [{ type: 'image', mediaType: 'image/png', data: base64('файл') }],
+    [{ type: 'image', mediaType: 'image/jpeg', data: base64('крупная') }, { type: 'text', text: 'что тут?\n\n📎 Файл от владельца: /mail/10/photo.jpg' }],
+    [{ type: 'image', mediaType: 'image/png', data: base64('файл') }, { type: 'text', text: '📎 Файл от владельца: /mail/20/file' }],
   ]);
   assert.match(telegram.sent[0], /файл слишком большой/);
   assert.match(telegram.sent[1], /картинки/);
@@ -516,4 +516,28 @@ test('вопросы и разрешения Codex видны в Desktop, и о�
   questions.decide({ id: questions.pending()[0].id, text: 'dev' });
   assert.deepEqual(await answer, { answers: [{ id: 'a', selected: [], custom: 'dev' }] });
   await wait(() => questions.pending().length === 0);
+});
+
+test('файл уходит по подписи и реплаю: помощнику, Claude, агенту, в задачу', async (t) => {
+  const passed = [];
+  const env = setup(t, undefined, undefined, { '/claude': (text) => { passed.push(text); return 'Передал'; } });
+  const { sessions, telegram } = env;
+  const log = { document: { file_id: 'лог', file_name: 'run.log', mime_type: 'text/plain' } };
+  telegram.attach(1, { ...log, caption: 'разберись' });
+  await wait(() => sessions.log.length === 2);
+  assert.deepEqual(sessions.log[1].data.content, [{ type: 'text', text: 'разберись\n\n📎 Файл от владельца: /mail/10/run.log' }]);
+
+  telegram.attach(2, { photo: [{ file_id: 'раз' }], caption: '/claude глянь', media_group_id: 'а' });
+  telegram.attach(3, { video: { file_id: 'два' }, media_group_id: 'а' });
+  telegram.attach(4, { ...log, caption: '/3 почини' });
+  telegram.attach(5, { ...log, reply_to_message: { from: { is_bot: true }, text: '💬 Claude: пришли лог' } });
+  telegram.attach(6, { ...log, caption: 'вот', reply_to_message: { from: { is_bot: true }, text: '❓ Вопрос по задаче «релиз» (0a1b2c3d)\n\nГде лог?' } });
+  telegram.attach(7, { document: { file_id: 'архив', file_name: 'a.zip', file_size: 20_000_001 } });
+  await wait(() => telegram.sent.length === 6);
+  assert.deepEqual(passed, ['глянь\n\n📎 Файл от владельца: /mail/20/photo.jpg', '📎 Файл от владельца: /mail/30/video.mp4', '📎 Файл от владельца: /mail/50/run.log']);
+  assert.deepEqual(env.told, [[3, 'почини\n\n📎 Файл от владельца: /mail/40/run.log']]);
+  assert.equal(env.answered[2], 'вот\n\n📎 Файл от владельца: /mail/60/run.log');
+  assert.match(telegram.sent[5], /a\.zip больше 20 МБ/);
+  telegram.attach(8, { photo: [{ file_id: 'другой' }], media_group_id: 'б' });
+  await wait(() => sessions.log.length === 4);
 });
