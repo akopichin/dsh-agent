@@ -17,10 +17,11 @@ import { execute } from './src/host-process.js';
 import { readJson, writeJson } from './src/json-file.js';
 import { CLAUDE_MARK, Mailbox } from './src/mailbox.js';
 import { Memory } from './src/memory.js';
+import { ownerFile } from './src/owner-file.js';
 import { Reports } from './src/reports.js';
 import { transcribe } from './src/speech.js';
 import { Store } from './src/store.js';
-import { Tasks } from './src/tasks.js';
+import { agentName, Tasks } from './src/tasks.js';
 import { MENU } from './src/telegram-menu.js';
 import { Telegram } from './src/telegram.js';
 import { describe, describeAgents, describeTask } from './src/tools.js';
@@ -32,6 +33,8 @@ export const inject = ['sessionController', 'workspaceRegistry', 'attachments', 
 const HELLO = '👋 Помощник подключён. Поздоровайся с владельцем одной строкой.';
 
 const COMMAND_TIMEOUT_MS = 60_000;
+// Без сети отправка ждала бы вечно, и вместе с ней агент.
+const SEND_TIMEOUT_MS = 15 * 60_000;
 
 const readSecret = (file) => fs.readFileSync(file, 'utf8').trim();
 
@@ -130,10 +133,17 @@ function start(ctx, root, config, log) {
   const mailbox = new Mailbox({
     folder: mail,
     toOwner: (text) => telegram.send(`${CLAUDE_MARK} ${text}`, stop.signal),
-    showOwner: (image, caption) => telegram.sendPhoto(image, `${CLAUDE_MARK} ${caption}`, stop.signal),
+    sendFile: (file, caption) => telegram.sendFile(file, `${CLAUDE_MARK} ${caption}`, stop.signal),
     toAgent: (text) => tasks.notifyMain(`📨 От Claude, не от владельца:\n\n${text}`),
     log,
   });
+  /** Файл владельцу от агента. task: задача агента, у помощника её нет. */
+  const sendFile = async ({ file, caption, as_file: asFile }, task) => {
+    const found = ownerFile(file, { folder: task?.cwd ?? cwd, data: path.join(root, 'tasks') });
+    const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(SEND_TIMEOUT_MS)]);
+    await telegram.sendFile(found, task ? `🤖 ${agentName(task)}: ${caption}` : caption, signal, { asFile });
+    return `Отправлено владельцу в Telegram: ${path.basename(found)}`;
+  };
   const commands = {
     '/claude': (text) => mailbox.send(text),
     '/list': () => describeAgents(tasks.agents(), mailbox.listening),
@@ -172,7 +182,7 @@ function start(ctx, root, config, log) {
   });
   ctx.effect(() => fixImageLimit(ctx.attachments));
   ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/dsh-agent/api', handler: desktopApi(host, bridge.questions) }));
-  ctx.provide('dshAgent', { tasks, host, watcher, reports, mailbox, memory });
+  ctx.provide('dshAgent', { tasks, host, watcher, reports, mailbox, memory, sendFile });
   guardCodex(ctx, (sessionId) => tasks.isCodex(sessionId));
   // Впереди Desktop: он забирает запрос себе и дальше не передаёт.
   ctx.on('approval/request', (request, next) => bridge.approve(request, next), { prepend: true });

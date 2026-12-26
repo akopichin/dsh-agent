@@ -14,17 +14,17 @@ export const CLAUDE_MARK = '💬 Claude:';
 export class Mailbox {
   #folder;
   #receivers;
-  #showOwner;
+  #sendFile;
   #log;
   #timer = null;
   #pollMs;
   #lastProblem = '';
 
-  /** toOwner(текст), toAgent(текст) и showOwner(картинка, подпись): файлы удаляются, когда они закончились без ошибки. */
-  constructor({ folder, toOwner, toAgent, showOwner, log = () => {}, pollMs = POLL_MS }) {
+  /** toOwner(текст), toAgent(текст) и sendFile(файл, подпись): сообщения удаляются, когда они закончились без ошибки. */
+  constructor({ folder, toOwner, toAgent, sendFile, log = () => {}, pollMs = POLL_MS }) {
     this.#folder = folder;
     this.#receivers = { 'to-owner': toOwner, 'to-agent': toAgent };
-    this.#showOwner = showOwner;
+    this.#sendFile = sendFile;
     this.#log = log;
     this.#pollMs = pollMs;
     for (const name of ['to-claude', ...Object.keys(this.#receivers)]) fs.mkdirSync(path.join(folder, name), { recursive: true });
@@ -67,7 +67,7 @@ export class Mailbox {
           fs.rmSync(path.join(folder, file));
         }
       }
-      await this.#receivePictures();
+      await this.#receiveFiles();
       this.#lastProblem = '';
     } catch (error) {
       if (this.#timer && error.message !== this.#lastProblem) this.#log(`переписка с Claude: ${error.message}`);
@@ -75,15 +75,22 @@ export class Mailbox {
     }
   }
 
-  /** Картинка лежит рядом с подписью: 17.photo и 17.image. */
-  async #receivePictures() {
+  /** Файл лежит в папке 17.file под своим именем, подпись рядом: 17.caption. */
+  async #receiveFiles() {
     const folder = path.join(this.#folder, 'to-owner');
-    for (const file of fs.readdirSync(folder).filter((entry) => entry.endsWith('.photo')).sort()) {
-      const caption = path.join(folder, file);
-      const image = caption.replace(/photo$/, 'image');
-      await this.#showOwner(fs.readFileSync(image), fs.readFileSync(caption, 'utf8').trim());
+    for (const entry of fs.readdirSync(folder).filter((name) => name.endsWith('.caption')).sort()) {
+      const caption = path.join(folder, entry);
+      const holder = caption.replace(/caption$/, 'file');
+      const [name] = fs.readdirSync(holder);
+      try {
+        await this.#sendFile(path.join(holder, name), fs.readFileSync(caption, 'utf8').trim());
+      } catch (error) {
+        // Пропавшую сеть отправка пережидает сама, так что это отказ: повтор не поможет и задержит остальные файлы.
+        if (!this.#timer) throw error;
+        await this.#receivers['to-owner'](`Файл ${name} не дошёл. ${error.message}`);
+      }
       fs.rmSync(caption);
-      fs.rmSync(image);
+      fs.rmSync(holder, { recursive: true });
     }
   }
 }

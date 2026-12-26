@@ -40,27 +40,36 @@ test('переписка с Claude идёт в обе стороны, без с�
   assert.deepEqual([owner, agent], [['ран закончен'], ['ветка готова']]);
 });
 
-test('картинка от Claude ждёт сеть и уходит владельцу один раз, байты не меняются', async (t) => {
+test('файл от Claude ждёт сеть и уходит один раз, отказ не задерживает следующие', async (t) => {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'mail-'));
-  const shown = [];
-  let online = false;
+  const sent = [];
+  const owner = [];
+  let online;
+  const network = new Promise((resolve) => { online = resolve; });
   const mailbox = new Mailbox({
     folder,
-    toOwner: () => {},
+    toOwner: async (text) => { owner.push(text); },
     toAgent: () => {},
-    showOwner: async (image, caption) => { if (!online) throw new Error('нет сети'); shown.push([[...image], caption]); },
+    sendFile: async (file, caption) => {
+      await network;
+      if (caption === 'велик') throw new Error('Файл 60 МБ');
+      sent.push([path.basename(file), [...fs.readFileSync(file)], caption]);
+    },
     pollMs: 5,
   });
   t.after(() => { mailbox.close(); fs.rmSync(folder, { recursive: true, force: true }); });
   const picture = path.join(folder, 'мой скрин.png');
   fs.writeFileSync(picture, Buffer.from([0x89, 0x50, 0, 255]));
+  const claude = (caption) => execFileSync('sh', [SCRIPT, 'file', picture, caption], { env: { ...process.env, DSH_AGENT_MAIL: folder } });
 
-  execFileSync('sh', [SCRIPT, 'photo', picture, 'кнопка в ленте'], { env: { ...process.env, DSH_AGENT_MAIL: folder } });
+  claude('велик');
+  claude('кнопка в ленте');
   await sleep(40);
-  assert.deepEqual(shown, []);
-  online = true;
+  assert.equal(fs.readdirSync(path.join(folder, 'to-owner')).length, 4);
+  online();
   await sleep(60);
-  assert.deepEqual(shown, [[[0x89, 0x50, 0, 255], 'кнопка в ленте']]);
+  assert.deepEqual(owner, ['Файл мой скрин.png не дошёл. Файл 60 МБ']);
+  assert.deepEqual(sent, [['мой скрин.png', [0x89, 0x50, 0, 255], 'кнопка в ленте']]);
   assert.deepEqual(fs.readdirSync(path.join(folder, 'to-owner')), []);
   assert.ok(fs.existsSync(picture));
 });

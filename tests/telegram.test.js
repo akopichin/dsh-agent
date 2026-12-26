@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 
 import { split, toHtml } from '../src/telegram-format.js';
@@ -120,21 +122,54 @@ test('меню команд получает только владелец, в �
   for (const { command, description } of MENU) assert.ok(/^[a-z\d_]{1,32}$/.test(command) && description.length <= 256);
 });
 
-test('картинка уходит формой, длинная подпись обрезается', async (t) => {
-  const forms = [];
+/** Папка с файлами и Bot API, который разбирает формы. answer(метод, номер вызова) возвращает тело ответа. */
+async function serveFiles(t, answer = () => ok()) {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'files-'));
+  const calls = [];
   const server = http.createServer(async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
-    forms.push(await new Response(Buffer.concat(chunks), { headers: { 'content-type': request.headers['content-type'] } }).formData());
-    response.end(JSON.stringify(forms.length === 1 ? { ok: false, error_code: 502, description: 'Bad Gateway' } : ok()));
+    const method = request.url.split('/').at(-1);
+    const parsed = new Response(Buffer.concat(chunks), { headers: { 'content-type': request.headers['content-type'] } });
+    const params = method === 'sendMessage' ? await parsed.json() : Object.fromEntries(await parsed.formData());
+    calls.push({ method, params });
+    response.end(JSON.stringify(answer(method, calls.length)));
   });
   await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
-  t.after(() => { server.closeAllConnections(); server.close(); });
+  t.after(() => { server.closeAllConnections(); server.close(); fs.rmSync(folder, { recursive: true, force: true }); });
   const telegram = new Telegram({ token: 'СЕКРЕТ', chatId: '7', apiBase: `http://127.0.0.1:${server.address().port}`, retryDelayMs: 1 });
+  const file = (name, size = 4) => { fs.writeFileSync(path.join(folder, name), ''); fs.truncateSync(path.join(folder, name), size); return path.join(folder, name); };
+  return { telegram, calls, file };
+}
 
-  await telegram.sendPhoto(Buffer.from([0x89, 0x50, 0, 255]), 'я'.repeat(2000), signal());
-  assert.equal(forms.length, 2);
-  assert.equal(forms[1].get('chat_id'), '7');
-  assert.equal(forms[1].get('caption').length, 1024);
-  assert.deepEqual([...new Uint8Array(await forms[1].get('photo').arrayBuffer())], [0x89, 0x50, 0, 255]);
+const MB = 1024 * 1024;
+
+test('картинка, видео и музыка видны в чате, остальное уходит документом под своим именем', async (t) => {
+  const { telegram, calls, file } = await serveFiles(t);
+  for (const name of ['скрин.PNG', 'ролик.mp4', 'кот.gif', 'песня.mp3', 'отчёт.pdf', 'ролик.mov']) await telegram.sendFile(file(name), 'подпись', signal());
+  await telegram.sendFile(file('большая.png', 11 * MB), '', signal());
+  await telegram.sendFile(file('точная.png'), '', signal(), { asFile: true });
+  assert.deepEqual(calls.map(({ method }) => method),
+    ['sendPhoto', 'sendVideo', 'sendAnimation', 'sendAudio', 'sendDocument', 'sendDocument', 'sendDocument', 'sendDocument']);
+  const { chat_id: chat, caption, document } = calls[4].params;
+  assert.deepEqual([chat, caption, document.name, document.size], ['7', 'подпись', 'отчёт.pdf', 4]);
+});
+
+test('сбой пережидается, непонятая картинка уходит документом, длинная подпись не теряется', async (t) => {
+  const { telegram, calls, file } = await serveFiles(t, (method, number) => {
+    if (number === 1) return { ok: false, error_code: 502, description: 'Bad Gateway' };
+    return method === 'sendPhoto' ? { ok: false, error_code: 400, description: 'PHOTO_INVALID_DIMENSIONS' } : ok();
+  });
+  await telegram.sendFile(file('лента.png'), 'я'.repeat(2000), signal());
+  assert.deepEqual(calls.map(({ method }) => method), ['sendPhoto', 'sendPhoto', 'sendDocument', 'sendMessage']);
+  assert.equal(calls[3].params.text.length, 2000);
+});
+
+test('слишком большой и пустой файл не отправляются, 50 МБ проходят', async (t) => {
+  const { telegram, calls, file } = await serveFiles(t);
+  await assert.rejects(telegram.sendFile(file('архив.zip', 50 * MB + 1), '', signal()), /51 МБ, а бот может отправить до 50 МБ/);
+  await assert.rejects(telegram.sendFile(file('пусто.txt', 0), '', signal()), /пустой/);
+  assert.deepEqual(calls, []);
+  await telegram.sendFile(file('архив.zip', 50 * MB), '', signal());
+  assert.equal(calls[0].params.document.size, 50 * MB);
 });

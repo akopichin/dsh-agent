@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { split, toHtml } from './telegram-format.js';
@@ -5,9 +7,22 @@ import { split, toHtml } from './telegram-format.js';
 const POLL_SECONDS = 50;
 const REQUEST_TIMEOUT_MS = 20_000;
 const DOWNLOAD_TIMEOUT_MS = 60_000;
+const UPLOAD_TIMEOUT_MS = 10 * 60_000;
 // Лимит Telegram 4096 знаков, запас на разметку.
 const MESSAGE_LIMIT = 3500;
 const CAPTION_LIMIT = 1024;
+const MB = 1024 * 1024;
+// Больше Telegram от бота не принимает.
+const FILE_LIMIT = 50 * MB;
+const PHOTO_LIMIT = 10 * MB;
+const DOCUMENT = { method: 'sendDocument', field: 'document' };
+/** Что Telegram показывает прямо в чате. Остальное уходит документом. */
+const KINDS = [
+  { method: 'sendPhoto', field: 'photo', types: ['.png', '.jpg', '.jpeg', '.webp'], limit: PHOTO_LIMIT },
+  { method: 'sendVideo', field: 'video', types: ['.mp4'], extra: { supports_streaming: true } },
+  { method: 'sendAnimation', field: 'animation', types: ['.gif'] },
+  { method: 'sendAudio', field: 'audio', types: ['.mp3', '.m4a'] },
+];
 const PLAIN_PART = new RegExp(`[^]{1,${MESSAGE_LIMIT}}`, 'g');
 
 /** Telegram отказал. Сбой сети выглядит иначе: это обычная ошибка fetch. */
@@ -65,9 +80,27 @@ export class Telegram {
     return sent;
   }
 
-  /** image: содержимое файла. Подпись идёт буквально, длинная обрезается. */
-  async sendPhoto(image, caption, signal) {
-    return this.#persist('sendPhoto', { chat_id: this.#chatId, caption: caption.slice(0, CAPTION_LIMIT), photo: new Blob([image]) }, signal);
+  /** Картинку, видео и музыку показывает в чате, остальное шлёт документом. asFile: документом без сжатия. */
+  async sendFile(file, caption, signal, { asFile = false } = {}) {
+    const { size } = fs.statSync(file);
+    if (size === 0) throw new Error('Файл пустой, Telegram такие не принимает.');
+    if (size > FILE_LIMIT) throw new Error(`Файл ${Math.ceil(size / MB)} МБ, а бот может отправить до ${FILE_LIMIT / MB} МБ. Сожми его или раздели на части.`);
+    const type = path.extname(file).toLowerCase();
+    const kind = KINDS.find(({ types, limit = FILE_LIMIT }) => !asFile && types.includes(type) && size <= limit) ?? DOCUMENT;
+    const long = caption.length > CAPTION_LIMIT;
+    await this.#upload(kind, file, long ? '' : caption, signal);
+    if (long) await this.send(caption, signal, { plain: true });
+  }
+
+  async #upload({ method, field, extra }, file, caption, signal) {
+    const params = { chat_id: this.#chatId, caption, ...extra, file: { field, name: path.basename(file), content: new Blob([await fs.promises.readFile(file)]) } };
+    try {
+      await this.#persist(method, params, signal);
+    } catch (error) {
+      // Бывает слишком длинная картинка или незнакомый кодек: документом дойдёт и такое.
+      if (error.code !== 400 || method === DOCUMENT.method) throw error;
+      await this.#upload(DOCUMENT, file, caption, signal);
+    }
   }
 
   async #sendPart(message, text, plain, signal) {
@@ -133,7 +166,7 @@ export class Telegram {
   }
 
   async #call(method, params, signal) {
-    const timeout = AbortSignal.timeout((params.timeout ?? 0) * 1000 + REQUEST_TIMEOUT_MS);
+    const timeout = AbortSignal.timeout(params.file ? UPLOAD_TIMEOUT_MS : (params.timeout ?? 0) * 1000 + REQUEST_TIMEOUT_MS);
     const response = await fetch(`${this.#url}/${method}`, {
       method: 'POST',
       ...encode(params),
@@ -146,9 +179,10 @@ export class Telegram {
 }
 
 /** Файл Telegram принимает только формой, остальное проще слать JSON. */
-function encode(params) {
-  if (!params.photo) return { headers: { 'content-type': 'application/json' }, body: JSON.stringify(params) };
+function encode({ file, ...params }) {
+  if (!file) return { headers: { 'content-type': 'application/json' }, body: JSON.stringify(params) };
   const body = new FormData();
   for (const [name, value] of Object.entries(params)) body.append(name, value);
+  body.append(file.field, file.content, file.name);
   return { body };
 }

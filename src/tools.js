@@ -6,7 +6,7 @@ const number = (description) => ({ type: 'number', description });
 const flag = (description) => ({ type: 'boolean', description });
 
 const TOOLS = {
-  main: ({ tasks, host, reports, mailbox, memory }) => [
+  main: ({ tasks, host, reports, mailbox, memory, sendFile }) => [
     tool('task_create', 'Создать задачу и отдать её отдельному агенту. Возвращается сразу, работа идёт в фоне.', {
       title: text('Короткое название'),
       cwd: text('Папка проекта, например ~/work/personal/afm'),
@@ -33,6 +33,7 @@ const TOOLS = {
     tool('claude_send', 'Передать сообщение Claude, с которым владелец работает в терминале. Это не clodik и не задача. Ответ придёт владельцу отдельным сообщением.', {
       text: text('Слова владельца без пересказа'),
     }, (args) => mailbox.send(args.text)),
+    fileTool(sendFile),
     tool('agree', 'Предложить владельцу договорённость: что делать на Mac без вопросов. Действует, только когда он нажмёт «Да».', {
       task: text('id задачи. Пустая строка: договорённость постоянная'),
       repo: text('Папка проекта'),
@@ -58,7 +59,7 @@ const TOOLS = {
 };
 
 /** Инструменты того, кто ведёт задачу: Codex или ведущий вместе с clodik. */
-function common({ tasks, host, watcher }) {
+function common({ tasks, host, watcher, sendFile }) {
   return [
     tool('host_run', 'Выполнить команду на Mac владельца. Безопасное выполняется сразу, на остальное владелец ответит кнопкой. Вывод придёт отдельной репликой.', {
       repo: text('Папка репозитория, полный путь'),
@@ -91,6 +92,7 @@ function common({ tasks, host, watcher }) {
     tool('ask_owner', 'Задать вопрос владельцу. Ответ придёт отдельной репликой.', {
       text: text('Вопрос своими словами, так, чтобы он был понятен без контекста'),
     }, (args, task) => { tasks.askOwner(task, args.text); return 'Вопрос отправлен.'; }),
+    fileTool(sendFile),
     tool('task_finish', 'Закончить задачу: фоновая работа останавливается, владелец получает итог.', {
       ok: flag('Задача выполнена'), result: text('Итог: что сделано, как проверено, что осталось владельцу'),
     }, async (args, task) => { await tasks.finish(task, args); return 'Задача закрыта.'; }),
@@ -101,6 +103,12 @@ function common({ tasks, host, watcher }) {
 export function toolsFor(role, services) {
   return TOOLS[role](services);
 }
+
+const fileTool = (sendFile) => tool('send_file', 'Отправить владельцу файл в Telegram: картинку, видео, документ, архив. До 50 МБ. Каждый файл отдельным вызовом.', {
+  file: text('Полный путь файла на Mac'),
+  caption: text('Подпись: что в файле. Пустая строка, если не нужна'),
+  as_file: flag('true: картинку или видео прислать документом, без сжатия. Обычно false'),
+}, sendFile);
 
 function tool(name, description, properties, run) {
   const required = Object.keys(properties);

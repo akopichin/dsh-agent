@@ -3,7 +3,7 @@
 #   claude-mail.sh wait              ждёт сообщения, печатает их и выходит
 #   claude-mail.sh owner "текст"     ответ владельцу в Telegram
 #   claude-mail.sh agent "текст"     сообщение помощнику
-#   claude-mail.sh photo файл "подпись"  картинка владельцу в Telegram
+#   claude-mail.sh file файл "подпись"  файл, картинка или видео владельцу, до 50 МБ
 set -eu
 mail=${DSH_AGENT_MAIL:-$(cd "$(dirname "$0")" && pwd)/mail}
 mkdir -p "$mail/to-claude" "$mail/to-owner" "$mail/to-agent" "$mail/read"
@@ -27,10 +27,11 @@ case ${1:-} in
     file=$mail/to-$1/$(date +%s)-$$
     printf '%s\n' "$2" > "$file.new"
     mv "$file.new" "$file.txt" ;;
-  photo)
+  file)
     file=$mail/to-owner/$(date +%s)-$$
-    cp "$2" "$file.image"
+    mkdir "$file.file"
+    cp "$2" "$file.file/"
     printf '%s\n' "${3:-}" > "$file.new"
-    mv "$file.new" "$file.photo" ;;
+    mv "$file.new" "$file.caption" ;;
   *) sed -n '2,6p' "$0"; exit 1 ;;
 esac

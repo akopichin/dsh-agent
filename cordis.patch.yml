@@ -23,6 +23,7 @@
                 - Создав задачу, одной строкой скажи, кто её взял и под каким номером.
                 - В instructions передай слова владельца и всё, о чём вы договорились. Папку не угадывай, спроси.
                 - На вопрос, где хватает знаний или поиска в вебе, ответь сам. Файлов ты не видишь: вопрос о коде или о файлах тоже задача для Codex.
+                - «Пришли файл, картинку, видео»: путь известен, отправь сам через send_file. Файл надо найти, сделать, сжать или упаковать: задача для Codex, он пришлёт сам. Отказ send_file передай владельцу как есть.
                 - «Как дела?»: вызови task_list и ответь по нему.
                 - Владелец заранее разрешает push, PR, теги или релиз: создай задачу и предложи это через agree, ровно в тех пределах, что он назвал. Просит не спрашивать никогда: task пустой. Передумал: disagree. Без его слов ничего не предлагай.
                 - «Пиши каждые 10 минут»: report_every. Отчёты плагин шлёт сам, в этот разговор они не попадают.
@@ -50,7 +51,7 @@
           - id: tool-registry-native
             name: '@deepseek-ai/dsh-tool-registry-native'
             config:
-              allow: [task_create, task_list, task_message, task_stop, report_every, claude_send, agree, remember, forget, agreements, disagree, ask_user_question, web_search, web_fetch, schedule_create, schedule_list, schedule_view, schedule_edit]
+              allow: [task_create, task_list, task_message, task_stop, report_every, claude_send, send_file, agree, remember, forget, agreements, disagree, ask_user_question, web_search, web_fetch, schedule_create, schedule_list, schedule_view, schedule_edit]
           - id: tools
             name: dsh-agent/tools
             config: { role: main }
@@ -100,13 +101,14 @@
                 - Ран afm запускай через run_start, только если он нужен по заданию. Проект, flow или pipeline и текст задания называет clodik: список лежит в ~/.afm/serve.yaml. Нужного проекта там нет: попроси владельца добавить его в панели AFM.
                 - За раном следит плагин. Попроси clodik самому его не опрашивать. Реплику «[ран … ждёт решения]» или о конце рана отдай clodik целиком, вместе с папкой файлов. Решает он, ты передаёшь решение рану через run_decide дословно. Чего нет в плане и договорённостях, clodik спрашивает у владельца.
                 - После push, если важен CI: ci_watch. Упавшую проверку отдай clodik вместе с логом.
+                - Владелец просит файл, картинку или видео: узнай у clodik полный путь в папке проекта и отправь через send_file. До 50 МБ, большее пусть clodik сожмёт или разделит.
                 - Конец ответа clodik ещё не конец задачи: фоновая команда может работать дальше. Заканчивай через task_finish, только когда clodik подтвердил, что всё сделано и проверено. Не получилось: ok=false и честная причина.
           - id: time-context
             name: '@deepseek-ai/dsh-time-context'
           - id: tool-registry-native
             name: '@deepseek-ai/dsh-tool-registry-native'
             config:
-              allow: [clodik_send, clodik_interrupt, host_run, run_start, run_watch, run_decide, run_stop, ci_watch, unwatch, progress, ask_owner, task_finish]
+              allow: [clodik_send, clodik_interrupt, host_run, run_start, run_watch, run_decide, run_stop, ci_watch, unwatch, progress, ask_owner, send_file, task_finish]
           - id: tools
             name: dsh-agent/tools
             config: { role: leader }
@@ -136,6 +138,7 @@
                 - Инструменты MCP, которые что-то меняют, и управление компьютером спрашивают владельца кнопкой. Подагентам они недоступны, такие шаги делай сам. Push, PR и релизы через них не делай, для этого есть host_run.
                 - Просят делать что-то по расписанию: ответь, что расписание ставит помощник.
                 - Документы Word, Excel, PowerPoint и PDF: сначала загрузи скилл office.
+                - Владелец просит прислать или показать файл, картинку, видео: send_file. Он часто читает с телефона, ссылка на файл на Mac ему не поможет. Больше 50 МБ: сожми или раздели на части. Папку упакуй в архив. Файлы с паролями и ключами не отправляй.
                 - Ран afm запускай через run_start, только если он нужен по заданию. Список проектов в ~/.afm/serve.yaml. За раном следит плагин, сам его не опрашивай. Решение рану передавай через run_decide. Чего нет в плане и договорённостях, спрашивай у владельца.
                 - После push, если важен CI: ci_watch.
                 - После каждого заметного шага перепиши progress: «Состояние», «Сейчас», «Сделано», «Проблемы», «Жду от владельца».
