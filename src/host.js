@@ -158,6 +158,8 @@ export class Host {
     const grants = this.#store.grantsIn('active');
     if (grants.length === 0) return 'Договорённостей нет, обо всём важном спрашиваю.';
     return grants.map(({ id, task, repo, actions, command }) => {
+      if (actions.includes('talk_main')) return `${id}: Claude пишет помощнику без вопросов, всегда`;
+      if (actions.includes('talk')) return `${id}: Claude пишет агенту без вопросов, задача «${this.#store.task(task).title}»`;
       const what = command ?? actions.map((action) => ACTIONS[action]).join(', ');
       return `${id}: ${what}, ${path.basename(path.dirname(repo))}, ${task ? `задача «${this.#store.task(task).title}»` : 'всегда'}`;
     }).join('\n');

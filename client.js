@@ -1,4 +1,4 @@
-// Боковая панель DSH: кнопка «Помощник» открывает его разговор, под ней видно, что ждёт ответа владельца.
+// Боковая панель DSH: кнопка «Помощник» открывает его разговор, под ней переписка с Claude и то, что ждёт ответа владельца.
 window.__ModuleLoader__.load({
   id: 'dsh-agent',
   factory(require) {
@@ -19,6 +19,12 @@ window.__ModuleLoader__.load({
     const textStyle = { margin: '0 0 12px', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', font: '13px/1.5 ui-monospace, monospace' };
     const rowStyle = { display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 20 };
 
+    const chatStyle = { ...dialogStyle, height: '85vh', overflow: 'hidden' };
+    const chatColumnStyle = { height: '100%', display: 'flex', flexDirection: 'column', gap: 12 };
+    const messagesStyle = { flex: '1 1 0', minHeight: 0, overflow: 'auto' };
+    const messageStyle = { margin: '0 0 16px', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' };
+    const authorStyle = { fontSize: 12, fontWeight: 600, opacity: 0.7 };
+
     const inputStyle = { flex: '1 1 240px', padding: '8px 12px', font: 'inherit', color: 'inherit', background: 'transparent', border: '1px solid #8886', borderRadius: 8 };
 
     async function ask(body) {
@@ -26,7 +32,84 @@ window.__ModuleLoader__.load({
         method: 'POST', headers: { 'content-type': 'application/json', 'x-dsh-agent': '1' }, body: JSON.stringify(body),
       });
       if (!response.ok) throw new Error(`DSH ответил ${response.status}`);
-      return (await response.json()).pending;
+      return response.json();
+    }
+
+    const SEEN = 'dsh-agent/claude-seen';
+    // Как в Telegram: длиннее одним сообщением не написать.
+    const MESSAGE_LIMIT = 4000;
+
+    /** Переписка с Claude из терминала: те же сообщения, что с пометкой 💬 в Telegram. */
+    function ClaudeChat({ wide }) {
+      const [chat, setChat] = useState({ last: null, listening: false, messages: [] });
+      const [seen, setSeen] = useState(() => window.localStorage.getItem(SEEN));
+      const [opened, setOpened] = useState(false);
+      const [draft, setDraft] = useState('');
+      const [error, setError] = useState('');
+      const dialog = useRef(null);
+      const list = useRef(null);
+      const input = useRef(null);
+      const show = () => {
+        dialog.current.showModal();
+        input.current.focus();
+        setOpened(true);
+      };
+      const refresh = useCallback(async (message = {}) => {
+        try {
+          const { claude } = await ask(opened ? { claude: message } : {});
+          setChat(claude);
+          setError('');
+          return true;
+        } catch (failure) {
+          setError(`Нет связи с помощником: ${failure.message}`);
+          return false;
+        }
+      }, [opened]);
+      const send = async (event) => {
+        event.preventDefault();
+        const text = draft.trim();
+        if (text && await refresh({ text })) setDraft('');
+      };
+      const sendByEnter = (event) => {
+        if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) send(event);
+      };
+      useEffect(() => {
+        refresh();
+        const timer = setInterval(refresh, REFRESH_MS);
+        return () => clearInterval(timer);
+      }, [refresh]);
+      const newest = chat.messages.at(-1)?.id;
+      useEffect(() => {
+        if (!opened) return;
+        list.current.scrollTop = list.current.scrollHeight;
+        if (!chat.last) return;
+        window.localStorage.setItem(SEEN, chat.last);
+        setSeen(chat.last);
+      }, [opened, newest, chat.last]);
+      const unread = chat.last !== null && chat.last !== seen;
+      const label = unread ? 'Claude: новое сообщение' : 'Claude';
+      return h('div', { style: { display: 'contents' } },
+        h('button', {
+          type: 'button', style: unread ? { ...buttonStyle, borderColor: '#d9822b' } : buttonStyle, title: label, 'aria-label': label,
+          onClick: show,
+        }, `💬${wide ? ' Claude' : ''}${unread ? ' •' : ''}`),
+        h('dialog', { ref: dialog, style: chatStyle, 'aria-label': 'Переписка с Claude', onClose: () => setOpened(false) },
+          h('div', { style: chatColumnStyle },
+            h('div', { style: authorStyle }, chat.listening ? 'Claude слушает' : 'Claude сейчас не слушает, прочитает позже'),
+            h('div', { ref: list, style: messagesStyle, tabIndex: 0, role: 'log' },
+              chat.messages.length === 0 && 'Сообщений пока нет.',
+              chat.messages.map(({ id, at, from, to, text }) => h('div', { key: id, style: messageStyle },
+                h('div', { style: authorStyle }, `${from} → ${to}, ${new Date(at).toLocaleString('ru', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`),
+                text))),
+            error && h('div', { role: 'alert' }, error),
+            h('form', { style: { ...rowStyle, marginBottom: 0 }, onSubmit: send },
+              h('textarea', {
+                value: draft, rows: 3, maxLength: MESSAGE_LIMIT, style: { ...inputStyle, resize: 'none' }, ref: input,
+                'aria-label': 'Сообщение Claude', placeholder: 'Сообщение Claude. Enter отправит, Shift+Enter новая строка',
+                onChange: (event) => setDraft(event.target.value), onKeyDown: sendByEnter,
+              }),
+              h('button', { type: 'submit', style: buttonStyle }, 'Отправить'),
+              h('button', { type: 'button', style: buttonStyle, onClick: () => dialog.current.close() }, 'Закрыть')))));
     }
 
     function Permissions({ wide }) {
@@ -40,7 +123,7 @@ window.__ModuleLoader__.load({
       };
       const refresh = useCallback(async (body = {}) => {
         try {
-          setPending(await ask(body));
+          setPending((await ask(body)).pending);
           setError('');
         } catch (failure) {
           setError(`Нет связи с помощником: ${failure.message}`);
@@ -92,6 +175,7 @@ window.__ModuleLoader__.load({
           { name: 'sidebar.session.action', id: 'dsh-agent/open' },
           ({ wide, children }) => h('div', { style: columnStyle },
             h('button', { type: 'button', style: buttonStyle, title: 'Помощник', 'aria-label': 'Помощник', onClick: open }, wide ? '👋 Помощник' : '👋'),
+            h(ClaudeChat, { wide }),
             h(Permissions, { wide }),
             children),
         ));

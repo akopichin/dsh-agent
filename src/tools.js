@@ -32,7 +32,7 @@ const TOOLS = {
     }, (args) => reports.set(tasks.byId(args.task), args.minutes)),
     tool('claude_send', 'Передать сообщение Claude, с которым владелец работает в терминале. Это не clodik и не задача. Ответ придёт владельцу отдельным сообщением.', {
       text: text('Слова владельца без пересказа'),
-    }, (args) => mailbox.send(args.text)),
+    }, (args) => { mailbox.relay('помощник, передаёт слова владельца', args.text); return mailbox.listening ? 'Передано.' : 'Положено в ящик, сейчас Claude не слушает.'; }),
     fileTool(sendFile),
     tool('agree', 'Предложить владельцу договорённость: что делать на Mac без вопросов. Действует, только когда он нажмёт «Да».', {
       task: text('id задачи. Пустая строка: договорённость постоянная'),
@@ -140,6 +140,9 @@ export function describe(list) {
 }
 
 export const describeTask = (task) => `${agentName(task)} (${task.id}, ${STATUS[task.status]})\n${task.progress}`;
+
+/** Кто сейчас работает, для Claude в терминале. */
+export const listForClaude = (agents) => agents.map((task) => [agentName(task), task.cwd, task.progress].filter(Boolean).join('\n')).join('\n\n') || 'Сейчас никто не работает.';
 
 /** Ответ на /list. claude: слушает ли Claude из терминала. */
 export function describeAgents(agents, claude) {

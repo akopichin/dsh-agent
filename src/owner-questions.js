@@ -43,6 +43,12 @@ export class OwnerQuestions {
     });
   }
 
+  /** Вопрос самого плагина. Возвращает нажатую кнопку, текстом на него не ответить. */
+  async confirm(text, options, signal) {
+    const { option } = await this.#ask({ kind: 'approval', text, options, plain: true }, signal);
+    return option;
+  }
+
   /** Вопросы задаются по одному. Ответ: кнопка или свой текст. */
   answer(request, next, author) {
     return this.#either(request, next, async (signal) => {

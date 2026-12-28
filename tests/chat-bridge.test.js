@@ -106,7 +106,7 @@ function setup(t, sessions = new FakeSessions(), saved = { ...EMPTY_CHAT }, comm
   const telegram = new FakeTelegram();
   const stop = new AbortController();
   const env = { sessions, telegram, saved, stop: () => stop.abort() };
-  const bridge = new ChatBridge({ sessions, telegram, state: saved, save: (state) => { env.saved = state; }, cwd: '/w', commands, onEvent, tasks: { mainReady() {}, seenByMain() {}, ofSession: (id) => (id === 'codex' ? { number: 3, worker: 'codex', title: 'релиз' } : undefined), tell: async (...args) => { (env.told ??= []).push(args); if (args[0] === 7) throw new Error('Агент №7 сейчас не работает'); return `Передал №${args[0]}`; }, ownerAnswer: async (...args) => { env.answered = args; if (args[2] === 'поздно') throw new Error('Такой активной задачи нет'); return 'Передал clodik дословно.'; } }, show: async (...args) => { env.shown = args; }, transcribe: async (audio) => { if (`${audio}` === 'шум') throw new Error('нет программы'); return `${audio}`.trim(); }, keepFile: (id, name) => `/mail/${id}/${name}`, decide: (...args) => { env.decided = args; return args[1] === 'once'; }, retryDelayMs: 1 });
+  const bridge = new ChatBridge({ sessions, telegram, state: saved, save: (state) => { env.saved = state; }, cwd: '/w', commands, onEvent, tasks: { mainReady() {}, seenByMain() {}, ofSession: (id) => (id === 'codex' ? { number: 3, worker: 'codex', title: 'релиз' } : undefined), tell: async (...args) => { (env.told ??= []).push(args); if (args[0] === 7) throw new Error('Агент №7 сейчас не работает'); return `Передал №${args[0]}`; }, ownerAnswer: async (...args) => { env.answered = args; if (args[2] === 'поздно') throw new Error('Такой активной задачи нет'); return 'Передал clodik дословно.'; } }, show: async (...args) => { env.shown = args; }, transcribe: async (audio) => { if (`${audio}` === 'шум') throw new Error('нет программы'); return `${audio}`.trim(); }, keepFile: (id, name) => `/mail/${id}/${name}`, decide: (...args) => { env.decided = args; return args[1] === 'once'; }, toClaude: (text) => { (env.claude ??= []).push(text); }, retryDelayMs: 1 });
   env.bridge = bridge;
   env.done = bridge.run(stop.signal);
   t.after(async () => { stop.abort(); await env.done; });
@@ -540,4 +540,27 @@ test('файл уходит по подписи и реплаю: помощни�
   assert.match(telegram.sent[5], /a\.zip больше 20 МБ/);
   telegram.attach(8, { photo: [{ file_id: 'другой' }], media_group_id: 'б' });
   await wait(() => sessions.log.length === 4);
+});
+
+test('последние слова помощника уходят Claude, только если писал он', async (t) => {
+  const env = setup(t);
+  await wait(() => env.sessions.follows === 1);
+  const hear = (id) => env.sessions.prompt({ requestId: id, content: [{ type: 'text', text: 'вопрос' }] });
+  await hear('event-claude-1');
+  env.sessions.append('assistant/message', { message: { content: [{ type: 'text', text: 'смотрю' }] } });
+  env.sessions.answer('идут две задачи');
+  await hear('event-2');
+  env.sessions.answer('это владельцу');
+  await wait(() => env.telegram.sent.includes('это владельцу'));
+  assert.deepEqual(env.claude, ['идут две задачи']);
+});
+
+test('вопрос плагина закрывает кнопка, а не текст', async (t) => {
+  const env = setup(t);
+  const answer = env.bridge.questions.confirm('передать?', ['Передать', 'Отклонить'], new AbortController().signal);
+  await wait(() => env.telegram.sent.length === 1);
+  assert.equal(env.bridge.questions.takeText({ text: 'да', date: 1e9 }), false);
+  const [{ id }] = env.bridge.questions.pending();
+  env.bridge.questions.decide({ id, key: 'Передать' });
+  assert.equal(await answer, 'Передать');
 });

@@ -7,6 +7,8 @@ import { AfmServe } from './src/afm-serve.js';
 import { Background } from './src/background.js';
 import { Brain, EMPTY_BRAIN } from './src/brain.js';
 import { ChatBridge, EMPTY_CHAT } from './src/chat-bridge.js';
+import { ClaudeJournal } from './src/claude-journal.js';
+import { ClaudeTalk } from './src/claude-talk.js';
 import { ClodikChannel } from './src/clodik-channel.js';
 import { guardCodex } from './src/codex-guard.js';
 import { keepHeartbeat } from './src/heartbeat.js';
@@ -26,7 +28,7 @@ import { Store } from './src/store.js';
 import { agentName, Tasks } from './src/tasks.js';
 import { MENU } from './src/telegram-menu.js';
 import { Telegram } from './src/telegram.js';
-import { describe, describeAgents, describeTask } from './src/tools.js';
+import { describe, describeAgents, describeTask, listForClaude } from './src/tools.js';
 import { Watcher } from './src/watcher.js';
 
 export const name = 'dsh-agent';
@@ -128,17 +130,29 @@ function start(ctx, root, config, log) {
     background: new Background(ctx, log),
     restrict: async (sessionId) => { ctx.permissionPresets.setPreset({ sessionId, preset: 'workspace-write' }); },
     toOwner: (text) => telegram.send(text, stop.signal),
+    toClaude: (from, text) => mailbox.relay(from, text),
     onEvent,
     memory,
     openChannel: ({ id, cwd: folder }) => new ClodikChannel({ id, cwd: folder, root: path.join(root, 'workers'), command: clodik }),
     log,
+  });
+  const journal = new ClaudeJournal(path.join(root, 'claude-chat.json'));
+  const talk = new ClaudeTalk({
+    tasks,
+    store,
+    confirm: (...args) => bridge.questions.confirm(...args),
+    report: (text) => mailbox.report(text),
+    journal,
+    signal: stop.signal,
   });
   const mailbox = new Mailbox({
     folder: mail,
     toOwner: (text) => telegram.send(`${CLAUDE_MARK} ${text}`, stop.signal),
     sendFile: (file, caption) => telegram.sendFile(file, `${CLAUDE_MARK} ${caption}`, stop.signal),
     toMac: (order) => host.runForClaude(order),
-    toAgent: (text) => tasks.notifyMain(`📨 От Claude, не от владельца:\n\n${text}`),
+    toAgent: (letter) => talk.pass(letter),
+    agents: () => listForClaude(tasks.agents()),
+    journal,
     log,
   });
   /** Файл владельцу от агента. task: задача агента, у помощника её нет. */
@@ -178,6 +192,7 @@ function start(ctx, root, config, log) {
     tasks,
     show: showMain,
     decide: (id, key) => host.decide(id, key),
+    toClaude: (text) => mailbox.relay('Помощник', text),
     // Папку mail видит и Claude из контейнера.
     keepFile: (id, name, data) => keepFile(path.join(mail, 'files'), id, name, data),
     transcribe: (audio, signal) => transcribe(audio, { model: path.join(root, 'whisper.bin'), signal }),
@@ -194,7 +209,7 @@ function start(ctx, root, config, log) {
     store.close();
   });
   ctx.effect(() => fixImageLimit(ctx.attachments));
-  ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/dsh-agent/api', handler: desktopApi(host, bridge.questions) }));
+  ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/dsh-agent/api', handler: desktopApi({ host, questions: bridge.questions, mailbox, journal }) }));
   ctx.provide('dshAgent', { tasks, host, watcher, reports, mailbox, memory, sendFile });
   guardCodex(ctx, (sessionId) => tasks.isCodex(sessionId));
   // Впереди Desktop: он забирает запрос себе и дальше не передаёт.

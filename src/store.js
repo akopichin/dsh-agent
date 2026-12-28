@@ -27,9 +27,10 @@ const SCHEMA = `
   CREATE TABLE IF NOT EXISTS flags (name TEXT PRIMARY KEY);
 `;
 
-/** Реплика владельца, написанная агенту напрямую: ответ на неё сразу уходит владельцу. */
-const DIRECT = 'direct-';
-export const isDirect = (eventId) => eventId.startsWith(DIRECT);
+/** Начало id реплики, написанной агенту напрямую. */
+const DIRECT = { owner: 'direct-', claude: 'claude-' };
+/** Кому сразу уйдёт ответ на реплику: owner, claude или никому. */
+export const askedBy = (eventId) => Object.keys(DIRECT).find((from) => eventId.startsWith(DIRECT[from]));
 
 // number: короткий номер, по которому владелец обращается к агенту.
 const TASKS = 'SELECT rowid AS number, * FROM tasks';
@@ -111,14 +112,15 @@ export class Store {
     this.#run('INSERT INTO events (id, task, target, text, clodik) VALUES (?, ?, ?, ?, ?)', randomUUID(), task, target, text, clodik);
   }
 
-  addDirect(task, text) {
-    this.#run("INSERT INTO events (id, task, target, text) VALUES (?, ?, 'leader', ?)", `${DIRECT}${randomUUID()}`, task, text);
+  /** from: owner или claude. task: null у помощника. */
+  addDirect(task, from, text) {
+    this.#run('INSERT INTO events (id, task, target, text) VALUES (?, ?, ?, ?)', `${DIRECT[from]}${randomUUID()}`, task, task === null ? 'main' : 'leader', text);
   }
 
   /** Прерывание могло выбросить то, что ведущий ещё не прочитал. Новый id нужен, потому что повтор старого DSH отбрасывает. */
   resendUnseen(task) {
     for (const { id } of this.#all("SELECT id FROM events WHERE task = ? AND target = 'leader' AND state = 'sent'", task)) {
-      this.#run("UPDATE events SET id = ?, state = 'new' WHERE id = ?", `${isDirect(id) ? DIRECT : ''}${randomUUID()}`, id);
+      this.#run("UPDATE events SET id = ?, state = 'new' WHERE id = ?", `${DIRECT[askedBy(id)] ?? ''}${randomUUID()}`, id);
     }
   }
 

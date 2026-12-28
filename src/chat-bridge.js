@@ -2,6 +2,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 import { CLAUDE_MARK } from './mailbox.js';
 import { OwnerQuestions } from './owner-questions.js';
+import { askedBy } from './store.js';
 import { agentName, eventIdOf } from './tasks.js';
 
 const TELEGRAM_REQUEST = /^tg-/;
@@ -45,6 +46,9 @@ export class ChatBridge {
   #decide;
   #keepFile;
   #album = {};
+  /** Последние слова ответа, которого ждёт Claude. undefined: не ждёт. */
+  #forClaude;
+  #toClaude;
   #log;
   #retryDelayMs;
   #questions;
@@ -59,10 +63,11 @@ export class ChatBridge {
    * keepFile(номер сообщения, имя, данные) сохраняет присланный файл и возвращает путь.
    * decide(id, ответ) принимает решение по команде на Mac, false: вопрос уже закрыт.
    * tasks: получает seenByMain(id реплики), mainReady(), ownerAnswer(id задачи, вопрос, ответ), tell(номер, текст) и ofSession(id сессии).
+   * toClaude(текст) получает ответ помощника на сообщение Claude.
    * commands: { '/имя': (параметр) => текст ответа }, работают без модели.
    * onEvent(событие) получает новые события сессии.
    */
-  constructor({ sessions, telegram, state, save, cwd, commands = {}, onEvent = () => {}, tasks, show = async () => {}, transcribe, keepFile, decide = () => false, log = () => {}, retryDelayMs = 2000 }) {
+  constructor({ sessions, telegram, state, save, cwd, commands = {}, onEvent = () => {}, tasks, show = async () => {}, transcribe, keepFile, decide = () => false, toClaude = () => {}, log = () => {}, retryDelayMs = 2000 }) {
     this.#sessions = sessions;
     this.#telegram = telegram;
     this.#questions = new OwnerQuestions(telegram);
@@ -75,6 +80,7 @@ export class ChatBridge {
     this.#show = show;
     this.#transcribe = transcribe;
     this.#decide = decide;
+    this.#toClaude = toClaude;
     this.#keepFile = keepFile;
     this.#log = log;
     this.#retryDelayMs = retryDelayMs;
@@ -329,9 +335,14 @@ export class ChatBridge {
     const { type, data } = event;
     if (type === 'turn/start') this.#setBusy(true);
     else if (type === 'user/message') await this.#showUserMessage(data, signal);
-    else if (type === 'assistant/message') await this.#sendText(textOf(data.message.content), signal);
-    else if (type === 'turn/end') {
+    else if (type === 'assistant/message') {
+      const text = textOf(data.message.content);
+      if (this.#forClaude !== undefined && text.trim() !== '') this.#forClaude = text;
+      await this.#sendText(text, signal);
+    } else if (type === 'turn/end') {
       this.#setBusy(false);
+      if (this.#forClaude) this.#toClaude(this.#forClaude);
+      this.#forClaude = undefined;
       const notice = TURN_NOTICES[data.reason.kind]?.(data.reason);
       if (notice) await this.#telegram.send(notice, signal);
     } else return;
@@ -342,6 +353,7 @@ export class ChatBridge {
     // Остальные источники: служебный контекст DSH, владелец его не писал.
     if (source?.kind !== 'user') return;
     if (eventIdOf(source)) this.#tasks?.seenByMain(eventIdOf(source));
+    if (askedBy(eventIdOf(source) ?? '') === 'claude') this.#forClaude = '';
     // Владелец уже видит своё сообщение в Telegram.
     if (TELEGRAM_REQUEST.test(source.rpcId ?? '')) return;
     if (eventIdOf(source)) await this.#sendText(textOf(content), signal);

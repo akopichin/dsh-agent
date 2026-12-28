@@ -2,7 +2,10 @@
 # Сторона Claude в переписке через папку mail.
 #   claude-mail.sh wait              ждёт сообщения, печатает их и выходит
 #   claude-mail.sh owner "текст"     ответ владельцу в Telegram
-#   claude-mail.sh agent "текст"     сообщение помощнику
+#   claude-mail.sh agents            кто сейчас работает и под каким номером
+#   claude-mail.sh agent "текст"     сообщение помощнику, владелец разрешает кнопкой
+#   claude-mail.sh agent 3 "текст"   сообщение агенту №3, владелец разрешает кнопкой
+#                                    ответ того и другого придёт в wait
 #   claude-mail.sh file файл "подпись"  файл, картинка или видео владельцу, до 50 МБ
 #   claude-mail.sh run папка "команда"  выполнить на Mac, когда владелец нажмёт кнопку; итог придёт в wait
 set -eu
@@ -24,8 +27,14 @@ case ${1:-} in
       [ -z "$found" ] || exit 0
       sleep 2
     done ;;
-  owner | agent)
-    file=$mail/to-$1/$(date +%s)-$$
+  agents) cat "$mail/agents.txt" ;;
+  agent)
+    [ $# -ge 3 ] || set -- agent main "${2:?нужен текст}"
+    file=$mail/to-agent/$(date +%s)-$$
+    printf '%s\n%s\n' "$2" "$3" > "$file.new"
+    mv "$file.new" "$file.txt" ;;
+  owner)
+    file=$mail/to-owner/$(date +%s)-$$
     printf '%s\n' "$2" > "$file.new"
     mv "$file.new" "$file.txt" ;;
   run)
@@ -38,5 +47,5 @@ case ${1:-} in
     cp "$2" "$file.file/"
     printf '%s\n' "${3:-}" > "$file.new"
     mv "$file.new" "$file.caption" ;;
-  *) sed -n '2,7p' "$0"; exit 1 ;;
+  *) sed -n '2,11p' "$0"; exit 1 ;;
 esac

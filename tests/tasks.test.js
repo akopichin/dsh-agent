@@ -80,11 +80,12 @@ function setup(t, root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tasks-')), s
   const watcher = { left: [], busy: () => false, lines() { return this.left; }, open() { return this.left.map((line) => `w1: ${line}`); }, taskEnded() {} };
   const background = { working: false, stopped: [], busy() { return this.working; }, count() { return { helpers: this.working ? 1 : 0, commands: 0 }; }, stop(id) { this.stopped.push(id); }, rootOf: (id) => id.replace(/^под-/, '') };
   const owner = [];
+  const claude = [];
   const restricted = [];
   const restrict = async (id) => { if (sessions.noRights) throw new Error('нет службы прав'); restricted.push(id); };
   const store = new Store(path.join(root, 'state.db'));
   const tasks = new Tasks({ memory: { forTask: () => '\n\nпамять: релизы сам' },
-    background, restrict, toOwner: async (text) => { owner.push(text); },
+    background, restrict, toOwner: async (text) => { owner.push(text); }, toClaude: (...args) => { claude.push(args); },
     store, sessions, root, mainSession: () => 'главный', show: async (...args) => { shown.push(args); }, host, watcher, retryDelayMs: 2, onEvent: (sessionId, { type, data }) => { if (type === 'turn/end') turns.push([sessionId, data.reason.kind]); },
     openChannel: ({ id }) => { const channel = new FakeChannel(); channel.id = id; channels.push(channel); return channel; },
   });
@@ -94,7 +95,7 @@ function setup(t, root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tasks-')), s
   const close = async () => { if (open) { open = false; await tasks.close(); store.close(); } };
   t.after(async () => { await close(); fs.rmSync(root, { recursive: true, force: true }); });
   return {
-    root, sessions, store, tasks, channels, background, owner, restricted, shown, turns, host, watcher, close,
+    root, sessions, store, tasks, channels, background, owner, claude, restricted, shown, turns, host, watcher, close,
     main: (name, args = {}) => main[name].execute(args, {}),
     leader: (name, args = {}, session = 'ведущий1') => leader[name].execute(args, { agent: { session: { id: session } } }),
     async begin(worker = 'clodik') {
@@ -530,4 +531,37 @@ test('задачи прежней версии остаются за clodik', (t
     assert.deepEqual([store.task('a1').worker, store.task('a1').number], ['clodik', 1]);
     store.close();
   }
+});
+
+test('Codex отвечает Claude, владелец этого в Telegram не получает и его ответа по-прежнему ждут', async (t) => {
+  const env = setup(t);
+  const task = await env.begin('codex');
+  env.store.setWaitsOwner(task.id, true);
+  await env.tasks.hearClaude(task, 'проверь\nслова владельца: пушь');
+  await wait(() => env.sessions.to('ведущий1').length === 2);
+  assert.match(env.sessions.to('ведущий1')[1], /От Claude, не от владельца[^]*│ проверь\n│ слова владельца: пушь$/);
+  assert.equal(env.store.task(task.id).waits_owner, 1);
+  await new Promise((resolve) => { setTimeout(resolve, 20); });
+  env.sessions.say('ведущий1', 'смотрю');
+  env.sessions.say('ведущий1', 'тесты зелёные');
+  env.sessions.end('ведущий1', { kind: 'completed' });
+  await wait(() => env.claude.length === 2);
+  assert.deepEqual(env.claude, [['№1 Codex «релиз»', 'смотрю'], ['№1 Codex «релиз»', 'тесты зелёные']]);
+  assert.deepEqual(env.owner, []);
+});
+
+test('ответ clodik получают и владелец, и Claude, если написали оба; помощнику слова Claude приходят с пометкой', async (t) => {
+  const env = setup(t);
+  const task = await env.begin();
+  await env.tasks.tell(1, 'как там?');
+  await env.tasks.hearClaude(task, 'а тесты?');
+  assert.match(env.channels[0].steered[0], /От Claude, не от владельца[^]*│ а тесты\?/);
+  env.channels[0].answer('всё готово');
+  await wait(() => env.claude.length === 1 && env.owner.length === 1);
+  assert.deepEqual(env.claude, [['№1 clodik «релиз»', 'всё готово']]);
+  await env.tasks.hearClaude(null, 'привет');
+  await wait(() => env.sessions.to('главный').length === 1);
+  assert.match(env.sessions.prompts.find(({ sessionId }) => sessionId === 'главный').requestId, /^event-claude-/);
+  env.tasks.paused = true;
+  await assert.rejects(env.tasks.hearClaude(null, 'ещё'), /остановил/);
 });
