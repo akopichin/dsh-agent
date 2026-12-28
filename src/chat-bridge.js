@@ -175,7 +175,7 @@ export class ChatBridge {
     if (text === undefined) return this.#telegram.send('Понимаю текст, голосовые, картинки, видео и файлы.', signal);
     if (text === '/start') return this.#telegram.send('На связи. Пиши сюда или в DSH Desktop, это один разговор.', signal);
     if (text === '/status') return this.#telegram.send(this.#status(), signal);
-    if (text === '/heal' && !this.#busy) return this.#telegram.send('Сейчас нечего прерывать. Агента прерывает /heal с его номером из /list.', signal);
+    if (text === '/heal' && !this.#busy) return this.#telegram.send('Сейчас нечего прерывать. Агента прерывает /heal с его номером из /agents.', signal);
     // О прерванном ответе сообщит само событие turn/end.
     if (text === '/heal') return this.#sessions.cancel({ sessionId: this.#state.sessionId });
     if (await this.#takeCommand(text, signal) || await this.#answerTask(message, text, signal) || this.#questions.takeText(message)) return undefined;

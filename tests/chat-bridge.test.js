@@ -212,7 +212,7 @@ test('команды работают без модели', async (t) => {
   telegram.write(2, '/heal');
   telegram.write(3, 'вопрос');
   await wait(() => telegram.sent.length === 3);
-  assert.deepEqual(telegram.sent.slice(0, 2), ['Свободен.', 'Сейчас нечего прерывать. Агента прерывает /heal с его номером из /list.']);
+  assert.deepEqual(telegram.sent.slice(0, 2), ['Свободен.', 'Сейчас нечего прерывать. Агента прерывает /heal с его номером из /agents.']);
   assert.match(telegram.sent[2], /нет модели/);
   sessions.append('turn/start', {});
   await wait(() => telegram.typings === 1);

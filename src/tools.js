@@ -134,8 +134,8 @@ function forLeader(tasks, definition) {
   };
 }
 
-export function describe(list) {
-  if (list.length === 0) return 'Задач пока нет.';
+export function describe(list, empty = 'Задач пока нет.') {
+  if (list.length === 0) return empty;
   return list.map(describeTask).join('\n\n');
 }
 
@@ -144,13 +144,13 @@ export const describeTask = (task) => `${agentName(task)} (${task.id}, ${STATUS[
 /** Кто сейчас работает, для Claude в терминале. */
 export const listForClaude = (agents) => agents.map((task) => [agentName(task), task.cwd, task.progress].filter(Boolean).join('\n')).join('\n\n') || 'Сейчас никто не работает.';
 
-/** Ответ на /list. claude: слушает ли Claude из терминала. */
+/** Ответ на /agents. claude: слушает ли Claude из терминала. */
 export function describeAgents(agents, claude) {
   const lines = agents.map((task) => {
     const extra = [task.helpers > 0 && `подагентов: ${task.helpers}`, task.commands > 0 && `фоновых команд: ${task.commands}`].filter(Boolean).join(', ');
     return [`${agentName(task)}${extra && ` (${extra})`}`, task.progress, `Написать: /${task.number} текст`].filter(Boolean).join('\n');
   });
-  if (lines.length === 0) lines.push('Сейчас никто не работает. Последние задачи: /tasks');
+  if (lines.length === 0) lines.push('Сейчас никто не работает.');
   lines.push(`💬 Claude в терминале ${claude ? 'слушает' : 'не слушает'}. Написать: /claude текст`);
   return lines.join('\n\n');
 }

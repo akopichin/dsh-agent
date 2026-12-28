@@ -7,7 +7,7 @@ import { askedBy } from './store.js';
 
 const PRESETS = { codex: 'dsh-agent-codex', clodik: 'dsh-agent-leader' };
 const NAMES = { codex: 'Codex', clodik: 'clodik' };
-/** Короткий номер из /list. id задачи длиннее. */
+/** Короткий номер из /agents. id задачи длиннее. */
 const NUMBER = /^\d{1,7}$/;
 const EVENT_REQUEST = /^event-(.+)$/;
 const SESSION_PAGE = 50;
@@ -291,10 +291,10 @@ export class Tasks {
     this.#notify(task, 'leader', text);
   }
 
-  /** Активная задача по номеру из /list. */
+  /** Активная задача по номеру из /agents. */
   byNumber(number) {
     const task = NUMBER.test(number) ? this.#store.taskByNumber(Number(number)) : undefined;
-    if (task?.status !== 'active') throw new Error(`Агент №${number} сейчас не работает. Кто работает: /list`);
+    if (task?.status !== 'active') throw new Error(`Агент №${number} сейчас не работает. Кто работает: /agents`);
     return task;
   }
 
@@ -376,7 +376,7 @@ export class Tasks {
     return task;
   }
 
-  /** Задача по id или по номеру из /list. */
+  /** Задача по id или по номеру из /agents. */
   #find(ref) {
     return NUMBER.test(ref) ? this.#store.taskByNumber(Number(ref)) : this.#store.task(ref);
   }

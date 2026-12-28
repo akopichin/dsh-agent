@@ -116,7 +116,8 @@ test('меню команд получает только владелец, в �
   assert.equal(calls[0].method, 'setMyCommands');
   assert.deepEqual(calls[0].params.scope, { type: 'chat', chat_id: 7 });
   const plugin = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8');
-  const handled = [...plugin.matchAll(/^ {4}'\/(\w+)':/gm)].map(([, name]) => name);
+  const handled = [...plugin.matchAll(/^ {4}'\/(\w+)':/gm)].map(([, name]) => name).filter((name) => name !== 'list');
+  // /list работает по-старому, но в меню вместо него /agents.
   // Этих двух в таблице команд нет: /status разбирает чат, /clodik сам помощник.
   assert.deepEqual(MENU.map(({ command }) => command).sort(), [...new Set([...handled, 'status', 'clodik'])].sort());
   for (const { command, description } of MENU) assert.ok(/^[a-z\d_]{1,32}$/.test(command) && description.length <= 256);

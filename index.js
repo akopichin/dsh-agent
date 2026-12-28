@@ -167,14 +167,17 @@ function start(ctx, root, config, log) {
     running: () => store.commandsIn('running').map(({ command }) => command),
     tell: (text) => telegram.send(text, stop.signal).catch((error) => { if (!stop.signal.aborted) log(`перезапуск: ${error.message}`); }),
   });
+  const showAgents = () => describeAgents(tasks.agents(), mailbox.listening);
   const commands = {
     '/claude': (text) => mailbox.send(text),
-    '/list': () => describeAgents(tasks.agents(), mailbox.listening),
-    '/tasks': () => describe(tasks.list()),
+    '/agents': showAgents,
+    // Прежнее имя /agents.
+    '/list': showAgents,
+    '/tasks': () => describe(tasks.agents(), 'Активных задач нет. О прошлых спроси помощника словами.'),
     '/brain': (model) => (model ? brain.use(model) : brain.describe()),
     '/brain_backup': (model) => (model ? brain.setBackup(model) : brain.describe()),
     '/heal': (task) => tasks.heal(task),
-    '/log': (task) => (task ? tasks.log(task) : 'Нужен номер агента, он есть в /list: /log 3'),
+    '/log': (task) => (task ? tasks.log(task) : 'Нужен номер агента, он есть в /agents: /log 3'),
     '/memory': () => memory.list(),
     '/agreements': () => host.agreements(),
     '/restart': (word) => restart.ask(word),
