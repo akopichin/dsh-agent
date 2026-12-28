@@ -19,10 +19,43 @@ window.__ModuleLoader__.load({
     const textStyle = { margin: '0 0 12px', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', font: '13px/1.5 ui-monospace, monospace' };
     const rowStyle = { display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 20 };
 
-    const chatStyle = { ...dialogStyle, height: '85vh', overflow: 'hidden' };
-    const chatColumnStyle = { height: '100%', display: 'flex', flexDirection: 'column', gap: 12 };
-    const messagesStyle = { flex: '1 1 0', minHeight: 0, overflow: 'auto' };
-    const messageStyle = { margin: '0 0 16px', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' };
+    // Цвета берём у DSH: они сами меняются вместе с темой.
+    const CSS = `
+      .dsh-agent-chat { width: min(760px, 92vw); height: min(820px, 88vh); max-width: none; max-height: none; padding: 0; overflow: hidden;
+        font: 14px/1.55 var(--dsw-font-family, system-ui); color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-1);
+        border: 1px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-xl); box-shadow: 0 24px 64px #0004; }
+      .dsh-agent-chat::backdrop { background: var(--dsw-alias-bg-mask-1); }
+      .dsh-agent-column { height: 100%; display: flex; flex-direction: column; }
+      .dsh-agent-header { display: flex; align-items: center; gap: 10px; padding: 14px 16px 14px 20px; border-bottom: 1px solid var(--dsw-alias-border-l2); }
+      .dsh-agent-title { font-size: 16px; font-weight: 600; }
+      .dsh-agent-status { flex: 1; display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--dsw-alias-label-secondary); }
+      .dsh-agent-status::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--dsw-alias-label-tertiary); }
+      .dsh-agent-status[data-on=true]::before { background: var(--dsw-alias-state-success-primary); }
+      .dsh-agent-close { width: 32px; height: 32px; padding: 0; font-size: 20px; line-height: 1; cursor: pointer; color: var(--dsw-alias-label-secondary);
+        background: none; border: 0; border-radius: var(--dsw-radius-sm); }
+      .dsh-agent-close:hover { background: var(--dsw-alias-interactive-bg-hover); }
+      .dsh-agent-messages { flex: 1 1 0; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 14px; padding: 20px; outline: none; }
+      .dsh-agent-empty { margin: auto; color: var(--dsw-alias-label-tertiary); }
+      .dsh-agent-message { max-width: 82%; align-self: flex-start; }
+      .dsh-agent-message[data-mine=true] { align-self: flex-end; }
+      .dsh-agent-meta { margin: 0 4px 4px; font-size: 12px; color: var(--dsw-alias-label-tertiary); }
+      .dsh-agent-message[data-mine=true] .dsh-agent-meta { text-align: right; }
+      .dsh-agent-bubble { padding: 10px 14px; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--dsw-alias-interactive-bg-hover);
+        border-radius: var(--dsw-radius-lg); border-bottom-left-radius: 4px; }
+      .dsh-agent-message[data-mine=true] .dsh-agent-bubble { background: var(--dsw-alias-state-business-tertiary);
+        border-radius: var(--dsw-radius-lg); border-bottom-right-radius: 4px; }
+      .dsh-agent-alert { margin: 0 20px 8px; font-size: 13px; color: var(--dsw-alias-state-error-primary); }
+      .dsh-agent-composer { display: flex; align-items: flex-end; gap: 8px; padding: 8px 8px 8px 16px; background: var(--dsw-specific-input-major);
+        border: 1px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-xl); }
+      .dsh-agent-composer:focus-within { border-color: var(--dsw-alias-state-business-primary); }
+      .dsh-agent-composer textarea { flex: 1; min-width: 0; max-height: 200px; padding: 6px 0; resize: none; field-sizing: content; font: inherit;
+        color: inherit; background: none; border: 0; outline: none; box-shadow: none; }
+      .dsh-agent-composer textarea::placeholder { color: var(--dsw-alias-label-tertiary); }
+      .dsh-agent-send { flex: none; width: 34px; height: 34px; padding: 0; font-size: 18px; line-height: 1; cursor: pointer; color: #fff;
+        background: var(--dsw-alias-button-info-fill); border: 0; border-radius: 50%; }
+      .dsh-agent-send:disabled { opacity: 0.4; cursor: default; }
+      .dsh-agent-send:focus-visible, .dsh-agent-close:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 2px; }
+    `;
     const authorStyle = { fontSize: 12, fontWeight: 600, opacity: 0.7 };
 
     const inputStyle = { flex: '1 1 240px', padding: '8px 12px', font: 'inherit', color: 'inherit', background: 'transparent', border: '1px solid #8886', borderRadius: 8 };
@@ -39,12 +72,37 @@ window.__ModuleLoader__.load({
     // Как в Telegram: длиннее одним сообщением не написать.
     const MESSAGE_LIMIT = 4000;
 
+    /** Поле ввода с кнопкой внутри. onSend(текст) возвращает true, если текст ушёл: тогда поле очищается. */
+    function Composer({ label, onSend, onEscape, input }) {
+      const [draft, setDraft] = useState('');
+      const [sending, setSending] = useState(false);
+      const text = draft.trim();
+      const send = async (event) => {
+        event.preventDefault();
+        if (!text || sending) return;
+        setSending(true);
+        const sent = await onSend(text);
+        setSending(false);
+        if (sent) setDraft('');
+      };
+      const onKeyDown = (event) => {
+        if (event.nativeEvent.isComposing) return;
+        if (event.key === 'Enter' && !event.shiftKey) send(event);
+        if (event.key === 'Escape') onEscape?.();
+      };
+      return h('form', { className: 'dsh-agent-composer', onSubmit: send },
+        h('textarea', {
+          value: draft, rows: 1, maxLength: MESSAGE_LIMIT, ref: input, 'aria-label': label, readOnly: sending,
+          placeholder: 'Enter отправит, Shift+Enter новая строка', onChange: (event) => setDraft(event.target.value), onKeyDown,
+        }),
+        h('button', { type: 'submit', className: 'dsh-agent-send', title: 'Отправить', 'aria-label': 'Отправить', disabled: !text || sending }, '↑'));
+    }
+
     /** Переписка с Claude из терминала: те же сообщения, что с пометкой 💬 в Telegram. */
     function ClaudeChat({ wide }) {
       const [chat, setChat] = useState({ last: null, listening: false, messages: [] });
       const [seen, setSeen] = useState(() => window.localStorage.getItem(SEEN));
       const [opened, setOpened] = useState(false);
-      const [draft, setDraft] = useState('');
       const [error, setError] = useState('');
       const dialog = useRef(null);
       const list = useRef(null);
@@ -65,14 +123,6 @@ window.__ModuleLoader__.load({
           return false;
         }
       }, [opened]);
-      const send = async (event) => {
-        event.preventDefault();
-        const text = draft.trim();
-        if (text && await refresh({ text })) setDraft('');
-      };
-      const sendByEnter = (event) => {
-        if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) send(event);
-      };
       useEffect(() => {
         refresh();
         const timer = setInterval(refresh, REFRESH_MS);
@@ -93,23 +143,20 @@ window.__ModuleLoader__.load({
           type: 'button', style: unread ? { ...buttonStyle, borderColor: '#d9822b' } : buttonStyle, title: label, 'aria-label': label,
           onClick: show,
         }, `💬${wide ? ' Claude' : ''}${unread ? ' •' : ''}`),
-        h('dialog', { ref: dialog, style: chatStyle, 'aria-label': 'Переписка с Claude', onClose: () => setOpened(false) },
-          h('div', { style: chatColumnStyle },
-            h('div', { style: authorStyle }, chat.listening ? 'Claude слушает' : 'Claude сейчас не слушает, прочитает позже'),
-            h('div', { ref: list, style: messagesStyle, tabIndex: 0, role: 'log' },
-              chat.messages.length === 0 && 'Сообщений пока нет.',
-              chat.messages.map(({ id, at, from, to, text }) => h('div', { key: id, style: messageStyle },
-                h('div', { style: authorStyle }, `${from} → ${to}, ${new Date(at).toLocaleString('ru', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`),
-                text))),
-            error && h('div', { role: 'alert' }, error),
-            h('form', { style: { ...rowStyle, marginBottom: 0 }, onSubmit: send },
-              h('textarea', {
-                value: draft, rows: 3, maxLength: MESSAGE_LIMIT, style: { ...inputStyle, resize: 'none' }, ref: input,
-                'aria-label': 'Сообщение Claude', placeholder: 'Сообщение Claude. Enter отправит, Shift+Enter новая строка',
-                onChange: (event) => setDraft(event.target.value), onKeyDown: sendByEnter,
-              }),
-              h('button', { type: 'submit', style: buttonStyle }, 'Отправить'),
-              h('button', { type: 'button', style: buttonStyle, onClick: () => dialog.current.close() }, 'Закрыть')))));
+        h('dialog', { ref: dialog, className: 'dsh-agent-chat', 'aria-label': 'Переписка с Claude', onClose: () => setOpened(false) },
+          h('div', { className: 'dsh-agent-column' },
+            h('div', { className: 'dsh-agent-header' },
+              h('div', { className: 'dsh-agent-title' }, 'Claude'),
+              h('div', { className: 'dsh-agent-status', 'data-on': chat.listening }, chat.listening ? 'слушает' : 'сейчас не слушает, прочитает позже'),
+              h('button', { type: 'button', className: 'dsh-agent-close', title: 'Закрыть', 'aria-label': 'Закрыть', onClick: () => dialog.current.close() }, '×')),
+            h('div', { ref: list, className: 'dsh-agent-messages', tabIndex: 0, role: 'log' },
+              chat.messages.length === 0 && h('div', { className: 'dsh-agent-empty' }, 'Сообщений пока нет.'),
+              chat.messages.map(({ id, at, from, to, text }) => h('div', { key: id, className: 'dsh-agent-message', 'data-mine': from === 'Ты' },
+                h('div', { className: 'dsh-agent-meta' }, `${from} → ${to}, ${new Date(at).toLocaleString('ru', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`),
+                h('div', { className: 'dsh-agent-bubble' }, text)))),
+            error && h('div', { role: 'alert', className: 'dsh-agent-alert' }, error),
+            h('div', { style: { padding: '0 16px 16px' } },
+              h(Composer, { label: 'Сообщение Claude', input, onSend: (text) => refresh({ text }) })))));
     }
 
     const NOTE = 'plugin:dsh-agent/message';
@@ -122,52 +169,30 @@ window.__ModuleLoader__.load({
 
     function Reply({ to, name }) {
       const [opened, setOpened] = useState(false);
-      const [draft, setDraft] = useState('');
-      const [sending, setSending] = useState(false);
       const [result, setResult] = useState('');
-      const send = async (event) => {
-        event.preventDefault();
-        const text = draft.trim();
-        if (!text || sending) return;
-        setSending(true);
+      const input = useRef(null);
+      useEffect(() => {
+        if (opened) input.current.focus();
+      }, [opened]);
+      const send = async (text) => {
         try {
           const { replied } = await ask({ reply: { to, text } });
           setResult(replied.text);
-          if (replied.ok) {
-            setDraft('');
-            setOpened(false);
-          }
+          setOpened(!replied.ok);
+          return replied.ok;
         } catch (failure) {
           setResult(`Нет связи с помощником: ${failure.message}`);
-        } finally {
-          setSending(false);
+          return false;
         }
       };
-      const onKeyDown = (event) => {
-        if (event.nativeEvent.isComposing) return;
-        if (event.key === 'Enter' && !event.shiftKey) send(event);
-        if (event.key === 'Escape') setOpened(false);
+      const toggle = () => {
+        setResult('');
+        setOpened(!opened);
       };
-      const status = result && h('div', { role: 'status', style: { ...authorStyle, marginTop: 6 } }, result);
-      if (!opened) {
-        const open = () => {
-          setResult('');
-          setOpened(true);
-        };
-        return h('div', { style: { marginTop: 8 } },
-          h('button', { type: 'button', style: smallButtonStyle, 'aria-label': `Ответить: ${name}`, onClick: open }, '↩️ Ответить'),
-          status);
-      }
-      return h('form', { style: { marginTop: 8 }, onSubmit: send },
-        h('textarea', {
-          value: draft, rows: 3, maxLength: MESSAGE_LIMIT, autoFocus: true, style: { ...inputStyle, width: '100%', boxSizing: 'border-box', resize: 'vertical' },
-          'aria-label': `Ответ: ${name}`, placeholder: 'Enter отправит, Shift+Enter новая строка',
-          onChange: (event) => setDraft(event.target.value), onKeyDown,
-        }),
-        h('div', { style: { ...rowStyle, margin: '6px 0 0' } },
-          h('button', { type: 'submit', style: smallButtonStyle, disabled: sending }, 'Отправить'),
-          h('button', { type: 'button', style: smallButtonStyle, onClick: () => setOpened(false) }, 'Отмена')),
-        status);
+      return h('div', { style: { marginTop: 8, display: 'grid', gap: 6, justifyItems: 'start' } },
+        opened && h('div', { style: { width: '100%' } }, h(Composer, { label: `Ответ: ${name}`, input, onSend: send, onEscape: toggle })),
+        h('button', { type: 'button', style: smallButtonStyle, 'aria-label': `${opened ? 'Отмена' : 'Ответить'}: ${name}`, onClick: toggle }, opened ? 'Отмена' : '↩️ Ответить'),
+        result && h('div', { role: 'status', style: authorStyle }, result));
     }
 
     function Note({ node: { data } }) {
@@ -255,6 +280,7 @@ window.__ModuleLoader__.load({
         ctx.slots.inject('sidebar.session.action', () => ctx.slots.register(
           { name: 'sidebar.session.action', id: 'dsh-agent/open' },
           ({ wide, children }) => h('div', { style: columnStyle },
+            h('style', null, CSS),
             h('button', { type: 'button', style: buttonStyle, title: 'Помощник', 'aria-label': 'Помощник', onClick: open }, wide ? '👋 Помощник' : '👋'),
             h(ClaudeChat, { wide }),
             h(Permissions, { wide }),
