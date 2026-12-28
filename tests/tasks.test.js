@@ -81,11 +81,12 @@ function setup(t, root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tasks-')), s
   const background = { working: false, stopped: [], busy() { return this.working; }, count() { return { helpers: this.working ? 1 : 0, commands: 0 }; }, stop(id) { this.stopped.push(id); }, rootOf: (id) => id.replace(/^под-/, '') };
   const owner = [];
   const claude = [];
+  const notes = [];
   const restricted = [];
   const restrict = async (id) => { if (sessions.noRights) throw new Error('нет службы прав'); restricted.push(id); };
   const store = new Store(path.join(root, 'state.db'));
   const tasks = new Tasks({ memory: { forTask: () => '\n\nпамять: релизы сам' },
-    background, restrict, toOwner: async (text) => { owner.push(text); }, toClaude: (...args) => { claude.push(args); },
+    background, restrict, toOwner: async (text) => { owner.push(text); }, toClaude: (...args) => { claude.push(args); }, note: (message) => { notes.push(message); },
     store, sessions, root, mainSession: () => 'главный', show: async (...args) => { shown.push(args); }, host, watcher, retryDelayMs: 2, onEvent: (sessionId, { type, data }) => { if (type === 'turn/end') turns.push([sessionId, data.reason.kind]); },
     openChannel: ({ id }) => { const channel = new FakeChannel(); channel.id = id; channels.push(channel); return channel; },
   });
@@ -95,7 +96,7 @@ function setup(t, root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-tasks-')), s
   const close = async () => { if (open) { open = false; await tasks.close(); store.close(); } };
   t.after(async () => { await close(); fs.rmSync(root, { recursive: true, force: true }); });
   return {
-    root, sessions, store, tasks, channels, background, owner, claude, restricted, shown, turns, host, watcher, close,
+    root, sessions, store, tasks, channels, background, owner, claude, notes, restricted, shown, turns, host, watcher, close,
     main: (name, args = {}) => main[name].execute(args, {}),
     leader: (name, args = {}, session = 'ведущий1') => leader[name].execute(args, { agent: { session: { id: session } } }),
     async begin(worker = 'clodik') {
@@ -419,6 +420,7 @@ test('Codex работает сам, с ограниченными правам�
   await wait(() => env.sessions.to('главный').length === 1);
   assert.doesNotMatch(env.sessions.to('главный')[0], /Слова clodik/);
   assert.match(await env.tasks.ownerAnswer(task.id, 'Какой вариант?', 'первый'), /№1 Codex/);
+  assert.deepEqual(env.notes, [{ from: 'Ты', to: '№1 Codex «релиз»', text: 'первый' }]);
   await wait(() => env.sessions.to('ведущий1').length === 2);
   assert.match(env.sessions.to('ведущий1')[1], /дословно\][^]*Какой вариант\?[^]*первый/);
 
@@ -465,6 +467,9 @@ test('прямое сообщение Codex: владелец видит пер�
   await wait(() => env.owner.length === 2);
   assert.match(env.owner[0], /^🤖 №1 Codex «релиз»\n\nнормально\n\n↩️ .*\(№1\)$/);
   assert.match(env.owner[1], /всё проверил/);
+  assert.deepEqual(env.notes.map(({ from, to, text }) => [from, to, text]), [
+    ['Ты', '№1 Codex «релиз»', 'как там?'], ['№1 Codex «релиз»', 'Ты', 'нормально'], ['№1 Codex «релиз»', 'Ты', 'всё проверил'],
+  ]);
   env.sessions.say('ведущий1', 'ещё');
   env.sessions.end('ведущий1', { kind: 'completed' });
   await wait(() => env.tasks.log('1') === 'ещё');

@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
+import { OWNER } from './claude-journal.js';
 import { askedBy } from './store.js';
 
 const PRESETS = { codex: 'dsh-agent-codex', clodik: 'dsh-agent-leader' };
@@ -65,6 +66,7 @@ export class Tasks {
   #restrict;
   #toOwner;
   #toClaude;
+  #note;
   #onEvent;
   #memory;
   #log;
@@ -78,8 +80,8 @@ export class Tasks {
   #leftInMain;
 
   /** mainSession() возвращает id сессии главного, openChannel({ id, cwd }) создаёт канал до clodik, show(sessionId, папка) добавляет разговор в список Desktop, onEvent(sessionId, событие) получает новые события ведущих,
-   * restrict(sessionId) ограничивает права Codex, toOwner(текст) пишет владельцу в Telegram, toClaude(от кого, текст) пишет Claude в терминале, background: подагенты и команды Codex. */
-  constructor({ store, sessions, mainSession, root, openChannel, show = async () => {}, host = NO_HOST, watcher = NO_WATCHER, background = NO_BACKGROUND, restrict = async () => {}, toOwner = async () => {}, toClaude = () => {}, onEvent = () => {}, memory = NO_MEMORY, log = () => {}, retryDelayMs = 5000 }) {
+   * restrict(sessionId) ограничивает права Codex, toOwner(текст) пишет владельцу в Telegram, toClaude(от кого, текст) пишет Claude в терминале, note({ from, to, text }) показывает прямую переписку владельца с агентом в разговоре помощника, background: подагенты и команды Codex. */
+  constructor({ store, sessions, mainSession, root, openChannel, show = async () => {}, host = NO_HOST, watcher = NO_WATCHER, background = NO_BACKGROUND, restrict = async () => {}, toOwner = async () => {}, toClaude = () => {}, note = () => {}, onEvent = () => {}, memory = NO_MEMORY, log = () => {}, retryDelayMs = 5000 }) {
     this.#store = store;
     this.#sessions = sessions;
     this.#mainSession = mainSession;
@@ -92,6 +94,7 @@ export class Tasks {
     this.#restrict = restrict;
     this.#toOwner = toOwner;
     this.#toClaude = toClaude;
+    this.#note = note;
     this.#onEvent = onEvent;
     this.#memory = memory;
     this.#log = log;
@@ -197,11 +200,13 @@ export class Tasks {
     if (task.worker === 'codex') {
       this.#store.addDirect(task.id, 'owner', `[владелец пишет тебе напрямую, дословно]\n\n${text}`);
       this.#deliver();
+      this.#note({ from: OWNER, to: agentName(task), text });
       return `Передал: ${agentName(task)}. Ответ придёт сюда.`;
     }
     await this.sendClodik(task, `[владелец пишет тебе напрямую, дословно]\n\n${text}`);
     this.#expectAnswer(task, 'owner');
     this.#notify(task, 'leader', `[владелец написал прямо clodik, ему не пересылай]\n\n${text}`);
+    this.#note({ from: OWNER, to: agentName(task), text });
     return `Передал: ${agentName(task)}. Ответит, когда закончит текущий шаг.`;
   }
 
@@ -318,6 +323,13 @@ export class Tasks {
   /** Ответ владельца реплаем на вопрос: модели его не пересказывают. Возвращает, кому он ушёл. */
   async ownerAnswer(id, question, answer) {
     const task = this.#active(this.#store.task(id));
+    const result = await this.#passAnswer(task, question, answer);
+    this.#note({ from: OWNER, to: agentName(task), text: answer });
+    return result;
+  }
+
+  async #passAnswer(task, question, answer) {
+    const { id } = task;
     if (task.worker === 'codex') {
       this.#store.setWaitsOwner(id, false);
       this.#notify(task, 'leader', `[ответ владельца, дословно]\n\nВопрос:\n${question}\n\nОтвет:\n${answer}`);
@@ -420,6 +432,7 @@ export class Tasks {
   #say(task, { to }, text) {
     if (to.has('claude')) this.#toClaude(agentName(task), text);
     if (!to.has('owner')) return;
+    this.#note({ from: agentName(task), to: OWNER, text });
     this.#toOwner(`🤖 ${agentName(task)}\n\n${text}\n\n↩️ Ответ реплаем уйдёт прямо ему (№${task.number})`)
       .catch((error) => { if (!this.#stop.signal.aborted) this.#log(`ответ агента ${task.id} не доставлен: ${error.message}`); });
   }

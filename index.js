@@ -7,7 +7,8 @@ import { AfmServe } from './src/afm-serve.js';
 import { Background } from './src/background.js';
 import { Brain, EMPTY_BRAIN } from './src/brain.js';
 import { ChatBridge, EMPTY_CHAT } from './src/chat-bridge.js';
-import { ClaudeJournal } from './src/claude-journal.js';
+import { ChatNotes } from './src/chat-notes.js';
+import { ClaudeJournal, OWNER } from './src/claude-journal.js';
 import { ClaudeTalk } from './src/claude-talk.js';
 import { ClodikChannel } from './src/clodik-channel.js';
 import { guardCodex } from './src/codex-guard.js';
@@ -32,7 +33,7 @@ import { describe, describeAgents, describeTask, listForClaude } from './src/too
 import { Watcher } from './src/watcher.js';
 
 export const name = 'dsh-agent';
-export const inject = ['sessionController', 'workspaceRegistry', 'attachments', 'webServer', 'llm', 'agentDefaultModel', 'shell', 'permissionPresets'];
+export const inject = ['sessions', 'sessionController', 'workspaceRegistry', 'attachments', 'webServer', 'llm', 'agentDefaultModel', 'shell', 'permissionPresets'];
 
 const HELLO = '👋 Помощник подключён. Поздоровайся с владельцем одной строкой.';
 
@@ -81,7 +82,9 @@ function start(ctx, root, config, log) {
     await ctx.sessionController.prompt({
       sessionId, requestId: `event-hello-${sessionId}`, mode: 'queue', content: [{ type: 'text', text: HELLO }],
     }, stop.signal);
+    await notes.flush();
   };
+  const notes = new ChatNotes({ session: () => ctx.sessions.get(bridge.sessionId), log });
   const store = new Store(path.join(root, 'state.db'));
   const memory = new Memory({ folder: path.join(root, 'memory') });
   const host = new Host({
@@ -131,12 +134,16 @@ function start(ctx, root, config, log) {
     restrict: async (sessionId) => { ctx.permissionPresets.setPreset({ sessionId, preset: 'workspace-write' }); },
     toOwner: (text) => telegram.send(text, stop.signal),
     toClaude: (from, text) => mailbox.relay(from, text),
+    note: (message) => notes.add(message),
     onEvent,
     memory,
     openChannel: ({ id, cwd: folder }) => new ClodikChannel({ id, cwd: folder, root: path.join(root, 'workers'), command: clodik }),
     log,
   });
-  const journal = new ClaudeJournal(path.join(root, 'claude-chat.json'));
+  const journal = new ClaudeJournal(path.join(root, 'claude-chat.json'), (message) => {
+    // Переписка Claude с агентами остаётся в окне «💬 Claude».
+    if (message.from === OWNER || message.to === OWNER) notes.add(message);
+  });
   const talk = new ClaudeTalk({
     tasks,
     store,

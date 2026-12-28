@@ -112,6 +112,26 @@ window.__ModuleLoader__.load({
               h('button', { type: 'button', style: buttonStyle, onClick: () => dialog.current.close() }, 'Закрыть')))));
     }
 
+    const NOTE = 'plugin:dsh-agent/message';
+    const noteStyle = { margin: '12px 0', padding: '8px 12px', borderLeft: '3px solid #8886', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', font: '14px/1.5 system-ui' };
+
+    const Note = ({ node: { data: { from, to, text } } }) => h('div', { style: noteStyle },
+      h('div', { style: authorStyle }, `${from} → ${to}`),
+      text);
+
+    /** Сообщения мимо помощника в его разговоре: их пишет ChatNotes. */
+    const noteDefinition = {
+      kind: NOTE,
+      target: 'chat',
+      match: ({ type, seq }) => (type === NOTE ? { id: String(seq), role: 'start' } : null),
+      start: (_context, { event }) => event,
+      update: ({ state }) => state,
+      buildViewNode: ({ key, id, state, start }) => state && {
+        // input: при сворачивании хода запись остаётся на виду.
+        key, id, kind: NOTE, target: 'chat', anchorSeq: state.seq, location: start.location, visibility: 'visible', groupTree: 'input', data: state.data,
+      },
+    };
+
     function Permissions({ wide }) {
       const [pending, setPending] = useState([]);
       const [error, setError] = useState('');
@@ -158,7 +178,7 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'sessions', 'uiWorkspace'],
+      inject: ['slots', 'sessions', 'uiWorkspace', 'uiConversation'],
       apply(ctx) {
         // С этим же набором инструментов владелец мог завести и свой разговор, поэтому важно и имя.
         const assistant = () => {
@@ -171,6 +191,8 @@ window.__ModuleLoader__.load({
           if (session) ctx.uiWorkspace.openSession(session.id);
           else window.alert('Помощник ещё не готов. Если это не пройдёт за минуту, причина в ~/.dsh-agent/plugin.log');
         };
+        ctx.uiConversation.events.register(noteDefinition);
+        ctx.slots.inject('conversation.chat.node', () => ctx.slots.register({ name: 'conversation.chat.node', key: NOTE }, Note));
         ctx.slots.inject('sidebar.session.action', () => ctx.slots.register(
           { name: 'sidebar.session.action', id: 'dsh-agent/open' },
           ({ wide, children }) => h('div', { style: columnStyle },

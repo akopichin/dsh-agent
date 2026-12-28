@@ -3,15 +3,18 @@ import { randomUUID } from 'node:crypto';
 import { readJson, writeJson } from './json-file.js';
 
 const KEEP = 200;
-const OWNER = 'Ты';
+export const OWNER = 'Ты';
 
-/** Переписка с Claude для Desktop: в разговор DSH её не дописать, не запустив модель. */
+/** Переписка с Claude для окна «💬 Claude» в Desktop. */
 export class ClaudeJournal {
   #file;
   #messages;
+  #onAdd;
 
-  constructor(file) {
+  /** onAdd(сообщение) получает каждое новое сообщение. */
+  constructor(file, onAdd = () => {}) {
     this.#file = file;
+    this.#onAdd = onAdd;
     this.#messages = readJson(file, { messages: [] }).messages;
   }
 
@@ -20,6 +23,7 @@ export class ClaudeJournal {
     if (this.#messages.some((message) => message.id === id)) return;
     this.#messages = [...this.#messages, { id, at: Date.now(), from, to, text }].slice(-KEEP);
     writeJson(this.#file, { messages: this.#messages });
+    this.#onAdd({ from, to, text });
   }
 
   get messages() {
