@@ -115,9 +115,68 @@ window.__ModuleLoader__.load({
     const NOTE = 'plugin:dsh-agent/message';
     const noteStyle = { margin: '12px 0', padding: '8px 12px', borderLeft: '3px solid #8886', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', font: '14px/1.5 system-ui' };
 
-    const Note = ({ node: { data: { from, to, text } } }) => h('div', { style: noteStyle },
-      h('div', { style: authorStyle }, `${from} → ${to}`),
-      text);
+    const smallButtonStyle = { ...buttonStyle, height: 28, padding: '4px 10px', fontSize: 12 };
+
+    /** Кому уйдёт ответ на сообщение. Номер стоит в начале имени агента, по нему же понимает реплай бот. */
+    const replyTo = ({ from, to }) => (to !== 'Ты' ? null : from === 'Claude' ? 'claude' : from.match(/^№(\d+)/)?.[1] ?? null);
+
+    function Reply({ to, name }) {
+      const [opened, setOpened] = useState(false);
+      const [draft, setDraft] = useState('');
+      const [sending, setSending] = useState(false);
+      const [result, setResult] = useState('');
+      const send = async (event) => {
+        event.preventDefault();
+        const text = draft.trim();
+        if (!text || sending) return;
+        setSending(true);
+        try {
+          const { replied } = await ask({ reply: { to, text } });
+          setResult(replied.text);
+          if (replied.ok) {
+            setDraft('');
+            setOpened(false);
+          }
+        } catch (failure) {
+          setResult(`Нет связи с помощником: ${failure.message}`);
+        } finally {
+          setSending(false);
+        }
+      };
+      const onKeyDown = (event) => {
+        if (event.nativeEvent.isComposing) return;
+        if (event.key === 'Enter' && !event.shiftKey) send(event);
+        if (event.key === 'Escape') setOpened(false);
+      };
+      const status = result && h('div', { role: 'status', style: { ...authorStyle, marginTop: 6 } }, result);
+      if (!opened) {
+        const open = () => {
+          setResult('');
+          setOpened(true);
+        };
+        return h('div', { style: { marginTop: 8 } },
+          h('button', { type: 'button', style: smallButtonStyle, 'aria-label': `Ответить: ${name}`, onClick: open }, '↩️ Ответить'),
+          status);
+      }
+      return h('form', { style: { marginTop: 8 }, onSubmit: send },
+        h('textarea', {
+          value: draft, rows: 3, maxLength: MESSAGE_LIMIT, autoFocus: true, style: { ...inputStyle, width: '100%', boxSizing: 'border-box', resize: 'vertical' },
+          'aria-label': `Ответ: ${name}`, placeholder: 'Enter отправит, Shift+Enter новая строка',
+          onChange: (event) => setDraft(event.target.value), onKeyDown,
+        }),
+        h('div', { style: { ...rowStyle, margin: '6px 0 0' } },
+          h('button', { type: 'submit', style: smallButtonStyle, disabled: sending }, 'Отправить'),
+          h('button', { type: 'button', style: smallButtonStyle, onClick: () => setOpened(false) }, 'Отмена')),
+        status);
+    }
+
+    function Note({ node: { data } }) {
+      const to = replyTo(data);
+      return h('div', { style: noteStyle },
+        h('div', { style: authorStyle }, `${data.from} → ${data.to}`),
+        data.text,
+        to && h(Reply, { to, name: data.from }));
+    }
 
     /** Сообщения мимо помощника в его разговоре: их пишет ChatNotes. */
     const noteDefinition = {
