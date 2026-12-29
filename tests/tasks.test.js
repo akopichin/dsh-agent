@@ -570,3 +570,28 @@ test('ответ clodik получают и владелец, и Claude, есл�
   env.tasks.paused = true;
   await assert.rejects(env.tasks.hearClaude(null, 'ещё'), /остановил/);
 });
+
+test('окно задач показывает, что агент делает сейчас и чем закончил', async (t) => {
+  const env = setup(t);
+  const task = await env.begin('codex');
+  const event = (seq, type, data) => env.sessions.emit('event', 'ведущий1', { type, seq, time: seq, data });
+  event(1, 'turn/start', { turn: 1 });
+  event(2, 'tool/call', { callId: 'c', name: 'bash', arguments: '{"command":"git status"}' });
+  await wait(() => env.tasks.board()[0].actions.length === 1);
+
+  const [card] = env.tasks.board();
+  assert.deepEqual([card.number, card.title, card.worker, card.session, card.status, card.state], [1, 'релиз', 'Codex', 'ведущий1', 'active', 'работает']);
+  assert.equal(card.actions[0].title, '$ git status');
+  assert.ok(Math.abs(Date.now() - card.startedAt) < 60_000);
+
+  event(3, 'turn/end', { reason: { kind: 'aborted' } });
+  await wait(() => env.tasks.board()[0].state !== 'работает');
+  assert.equal(env.tasks.board()[0].state, 'ждёт');
+  env.background.working = true;
+  assert.equal(env.tasks.board()[0].state, 'ждёт подагентов и команды');
+  env.host.waiting = true;
+  assert.equal(env.tasks.board()[0].state, 'ждёт команду на Mac');
+
+  await env.main('task_stop', { task: task.id });
+  assert.deepEqual([env.tasks.board()[0].status, env.tasks.board()[0].state, env.tasks.board()[0].actions], ['stopped', 'остановлена', []]);
+});

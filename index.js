@@ -136,6 +136,7 @@ function start(ctx, root, config, log) {
     toOwner: (text) => telegram.send(text, stop.signal),
     toClaude: (from, text) => mailbox.relay(from, text),
     note: (message) => notes.add(message),
+    created: ({ number, title }) => { notes.add({ task: number, title }); },
     onEvent,
     memory,
     openChannel: ({ id, cwd: folder }) => new ClodikChannel({ id, cwd: folder, root: path.join(root, 'workers'), command: clodik }),

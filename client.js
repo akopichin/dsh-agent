@@ -1,4 +1,4 @@
-// Боковая панель DSH: кнопка «Помощник» открывает его разговор, под ней переписка с Claude и то, что ждёт ответа владельца.
+// Боковая панель DSH: кнопка «Помощник» открывает его разговор, под ней переписка с Claude, задачи агентов и то, что ждёт ответа владельца.
 window.__ModuleLoader__.load({
   id: 'dsh-agent',
   factory(require) {
@@ -54,20 +54,31 @@ window.__ModuleLoader__.load({
       .dsh-agent-send { flex: none; width: 34px; height: 34px; padding: 0; font-size: 18px; line-height: 1; cursor: pointer; color: #fff;
         background: var(--dsw-alias-button-info-fill); border: 0; border-radius: 50%; }
       .dsh-agent-send:disabled { opacity: 0.4; cursor: default; }
+      .dsh-agent-task { display: grid; gap: 8px; padding: 14px 16px; border: 1px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-lg); }
+      .dsh-agent-task-name { font-weight: 600; overflow-wrap: anywhere; }
+      .dsh-agent-now { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 12px/1.6 ui-monospace, monospace; }
+      .dsh-agent-progress { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; color: var(--dsw-alias-label-secondary); }
+      .dsh-agent-task summary { cursor: pointer; font-size: 13px; color: var(--dsw-alias-label-secondary); }
+      .dsh-agent-action { margin-top: 8px; font: 12px/1.5 ui-monospace, monospace; }
+      .dsh-agent-action-title { white-space: pre-wrap; overflow-wrap: anywhere; }
+      .dsh-agent-action[data-state=failed] .dsh-agent-action-title { color: var(--dsw-alias-state-error-primary); }
+      .dsh-agent-output { max-height: 160px; margin: 4px 0 0; padding: 6px 10px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit;
+        color: var(--dsw-alias-label-secondary); background: var(--dsw-alias-interactive-bg-hover); border-radius: var(--dsw-radius-sm); }
       .dsh-agent-send:focus-visible, .dsh-agent-close:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 2px; }
     `;
     const authorStyle = { fontSize: 12, fontWeight: 600, opacity: 0.7 };
 
     const inputStyle = { flex: '1 1 240px', padding: '8px 12px', font: 'inherit', color: 'inherit', background: 'transparent', border: '1px solid #8886', borderRadius: 8 };
 
-    /** Что ждёт ответа владельца, по последнему ответу плагина. null: ещё не знаем. */
-    let pending = null;
+    /** Последний ответ плагина. pending: что ждёт ответа владельца, tasks: последние задачи. null: ещё не знаем. */
+    let known = { pending: null, tasks: null };
     const watchers = new Set();
-    const watchPending = (watcher) => {
+    const watchKnown = (watcher) => {
       watchers.add(watcher);
       return () => watchers.delete(watcher);
     };
-    const usePending = () => useSyncExternalStore(watchPending, () => pending);
+    const usePending = () => useSyncExternalStore(watchKnown, () => known.pending);
+    const useTasks = () => useSyncExternalStore(watchKnown, () => known.tasks);
 
     async function ask(body) {
       const response = await fetch('/dsh-agent/api', {
@@ -75,7 +86,7 @@ window.__ModuleLoader__.load({
       });
       if (!response.ok) throw new Error(`DSH ответил ${response.status}`);
       const answer = await response.json();
-      pending = answer.pending;
+      known = answer;
       watchers.forEach((watcher) => watcher());
       return answer;
     }
@@ -192,7 +203,7 @@ window.__ModuleLoader__.load({
     /** Кому уйдёт ответ на сообщение. Номер стоит в начале имени агента, по нему же понимает реплай бот. */
     const replyTo = ({ from, to }) => (to !== 'Ты' ? null : from === 'Claude' ? 'claude' : from.match(/^№(\d+)/)?.[1] ?? null);
 
-    function Reply({ to, name }) {
+    function Reply({ to, name, label = '↩️ Ответить' }) {
       const [opened, setOpened] = useState(false);
       const [result, setResult] = useState('');
       const input = useRef(null);
@@ -216,11 +227,78 @@ window.__ModuleLoader__.load({
       };
       return h('div', { style: { marginTop: 8, display: 'grid', gap: 6, justifyItems: 'start' } },
         opened && h('div', { style: { width: '100%' } }, h(Composer, { label: `Ответ: ${name}`, input, onSend: send, onEscape: toggle })),
-        h('button', { type: 'button', style: smallButtonStyle, 'aria-label': `${opened ? 'Отмена' : 'Ответить'}: ${name}`, onClick: toggle }, opened ? 'Отмена' : '↩️ Ответить'),
+        h('button', { type: 'button', style: smallButtonStyle, 'aria-label': `${opened ? 'Отмена' : 'Ответить'}: ${name}`, onClick: toggle }, opened ? 'Отмена' : label),
         result && h('div', { role: 'status', style: authorStyle }, result));
     }
 
+    /** Открывает разговор агента. Задаётся при запуске: нужен доступ к DSH. */
+    let openSession = () => {};
+
+    const MARKS = { done: '✅', failed: '❌', stopped: '⏹' };
+    const ago = (at) => {
+      const minutes = Math.max(0, Math.floor((Date.now() - at) / 60_000));
+      return minutes < 60 ? `${minutes} мин` : `${Math.floor(minutes / 60)} ч ${minutes % 60} мин`;
+    };
+
+    /** Что делает агент. full: ещё и прогресс с последними действиями. onOpen вызывается перед переходом в разговор. */
+    function TaskCard({ task, full, onOpen = () => {} }) {
+      const { number, title, worker, folder, session, status, state, startedAt, progress, helpers, commands, actions } = task;
+      const name = `№${number} ${worker}`;
+      const active = status === 'active';
+      const now = actions.at(-1);
+      const about = [folder, active && ago(startedAt), helpers > 0 && `подагентов: ${helpers}`, commands > 0 && `команд в фоне: ${commands}`].filter(Boolean);
+      const open = () => {
+        onOpen();
+        openSession(session);
+      };
+      return h('section', { className: 'dsh-agent-task', 'aria-label': name },
+        h('div', { className: 'dsh-agent-status', 'data-on': state === 'работает' }, `${MARKS[status] ? `${MARKS[status]} ` : ''}${name}, ${state} · ${about.join(' · ')}`),
+        h('div', { className: 'dsh-agent-task-name' }, title),
+        now && h('div', { className: 'dsh-agent-now', title: now.title }, now.title),
+        full && active && progress && h('div', { className: 'dsh-agent-progress' }, progress),
+        full && actions.length > 0 && h('details', null,
+          h('summary', null, `Последние действия: ${actions.length}`),
+          actions.toReversed().map((action) => h('div', { key: action.id, className: 'dsh-agent-action', 'data-state': action.state },
+            h('div', { className: 'dsh-agent-action-title' }, `${new Date(action.at).toLocaleTimeString('ru')}  ${action.title}`),
+            action.output && h('pre', { className: 'dsh-agent-output' }, action.output)))),
+        h('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'start', gap: 8 } },
+          session && h('button', { type: 'button', style: smallButtonStyle, 'aria-label': `Открыть разговор: ${name}`, onClick: open }, 'Открыть разговор'),
+          full && active && h('div', { style: { flex: '1 1 0', marginTop: -8 } }, h(Reply, { to: String(number), name, label: 'Написать' }))));
+    }
+
+    function Tasks({ wide }) {
+      const tasks = useTasks() ?? [];
+      const dialog = useRef(null);
+      const closeButton = useRef(null);
+      if (tasks.length === 0) return null;
+      const working = tasks.filter(({ status }) => status === 'active').length;
+      const label = working > 0 ? `Работают: ${working}` : 'Задачи';
+      const show = () => {
+        dialog.current.showModal();
+        closeButton.current.focus();
+      };
+      const close = () => dialog.current.close();
+      return h('div', { style: { display: 'contents' } },
+        h('button', { type: 'button', style: buttonStyle, title: label, 'aria-label': label, onClick: show }, wide ? `🤖 ${label}` : '🤖'),
+        h('dialog', { ref: dialog, className: 'dsh-agent-chat', 'aria-label': 'Задачи агентов' },
+          h('div', { className: 'dsh-agent-column' },
+            h('div', { className: 'dsh-agent-header' },
+              h('div', { className: 'dsh-agent-title', style: { flex: 1 } }, 'Задачи'),
+              h('button', { type: 'button', ref: closeButton, className: 'dsh-agent-close', title: 'Закрыть', 'aria-label': 'Закрыть', onClick: close }, '×')),
+            h('div', { className: 'dsh-agent-messages', tabIndex: 0 },
+              tasks.map((task) => h(TaskCard, { key: task.number, task, full: true, onOpen: close }))))));
+    }
+
+    /** Живая карточка под сообщением помощника о новой задаче. */
+    function TaskNote({ number, title }) {
+      const tasks = useTasks();
+      const task = tasks?.find((item) => item.number === number);
+      return h('div', { style: { margin: '12px 0' } },
+        task ? h(TaskCard, { task }) : h('div', { className: 'dsh-agent-task' }, `№${number} ${title}${tasks ? ', закончена раньше' : ''}`));
+    }
+
     function Note({ node: { data } }) {
+      if (data.task) return h(TaskNote, { number: data.task, title: data.title });
       const to = replyTo(data);
       return h('div', { style: noteStyle },
         h('div', { style: authorStyle }, `${data.from} → ${data.to}`),
@@ -301,6 +379,7 @@ window.__ModuleLoader__.load({
           if (session) ctx.uiWorkspace.openSession(session.id);
           else window.alert('Помощник ещё не готов. Если это не пройдёт за минуту, причина в ~/.dsh-agent/plugin.log');
         };
+        openSession = (id) => ctx.uiWorkspace.openSession(id);
         ctx.uiConversation.events.register(noteDefinition);
         ctx.slots.inject('conversation.chat.node', () => ctx.slots.register({ name: 'conversation.chat.node', key: NOTE }, Note));
         ctx.slots.inject('sidebar.session.action', () => ctx.slots.register(
@@ -309,6 +388,7 @@ window.__ModuleLoader__.load({
             h('style', null, CSS),
             h('button', { type: 'button', style: buttonStyle, title: 'Помощник', 'aria-label': 'Помощник', onClick: open }, wide ? '👋 Помощник' : '👋'),
             h(ClaudeChat, { wide }),
+            h(Tasks, { wide }),
             h(Permissions, { wide }),
             children),
         ));

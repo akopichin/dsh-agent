@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
+import { Activity } from './activity.js';
 import { OWNER } from './claude-journal.js';
 import { askedBy } from './store.js';
 
@@ -24,6 +25,8 @@ const LEADER_FAILURES = {
   blocked: () => 'DSH не принимает реплики, возможно, разговор ведущего в архиве',
   'max-tokens': () => 'ответ обрезан, модель дошла до предела длины',
 };
+
+const ENDED = { done: 'готово', failed: 'не получилось', stopped: 'остановлена' };
 
 /** Реплика тому, кто закончил ответ и ничего не ждёт. */
 const SILENT = {
@@ -67,11 +70,13 @@ export class Tasks {
   #toOwner;
   #toClaude;
   #note;
+  #created;
   #onEvent;
   #memory;
   #log;
   #retryDelayMs;
   #stop = new AbortController();
+  #activity = new Activity();
   /** id задачи → { channel, turn, watch, watching, silent, direct }. silent: сколько раз подряд ведущий закончил ответ и ничего не ждёт. direct: { to, said, last }, пока ответа ждут владелец или Claude. */
   #workers = new Map();
   #delivering = false;
@@ -80,8 +85,8 @@ export class Tasks {
   #leftInMain;
 
   /** mainSession() возвращает id сессии главного, openChannel({ id, cwd }) создаёт канал до clodik, show(sessionId, папка) добавляет разговор в список Desktop, onEvent(sessionId, событие) получает новые события ведущих,
-   * restrict(sessionId) ограничивает права Codex, toOwner(текст) пишет владельцу в Telegram, toClaude(от кого, текст) пишет Claude в терминале, note({ from, to, text }) показывает прямую переписку владельца с агентом в разговоре помощника, background: подагенты и команды Codex. */
-  constructor({ store, sessions, mainSession, root, openChannel, show = async () => {}, host = NO_HOST, watcher = NO_WATCHER, background = NO_BACKGROUND, restrict = async () => {}, toOwner = async () => {}, toClaude = () => {}, note = () => {}, onEvent = () => {}, memory = NO_MEMORY, log = () => {}, retryDelayMs = 5000 }) {
+   * restrict(sessionId) ограничивает права Codex, toOwner(текст) пишет владельцу в Telegram, toClaude(от кого, текст) пишет Claude в терминале, note({ from, to, text }) показывает прямую переписку владельца с агентом в разговоре помощника, created(задача) получает каждую новую задачу, background: подагенты и команды Codex. */
+  constructor({ store, sessions, mainSession, root, openChannel, show = async () => {}, host = NO_HOST, watcher = NO_WATCHER, background = NO_BACKGROUND, restrict = async () => {}, toOwner = async () => {}, toClaude = () => {}, note = () => {}, created = () => {}, onEvent = () => {}, memory = NO_MEMORY, log = () => {}, retryDelayMs = 5000 }) {
     this.#store = store;
     this.#sessions = sessions;
     this.#mainSession = mainSession;
@@ -95,6 +100,7 @@ export class Tasks {
     this.#toOwner = toOwner;
     this.#toClaude = toClaude;
     this.#note = note;
+    this.#created = created;
     this.#onEvent = onEvent;
     this.#memory = memory;
     this.#log = log;
@@ -144,6 +150,7 @@ export class Tasks {
     this.progress(task, 'Состояние: только создана');
     this.#host.remember(task).catch((error) => this.#log(`ветки задачи ${task.id} не запомнены: ${error.message}`));
     this.#deliver();
+    this.#created(task);
     return task;
   }
 
@@ -163,6 +170,29 @@ export class Tasks {
       const { helpers, commands } = task.leader ? this.#background.count(task.leader) : { helpers: 0, commands: 0 };
       return { ...this.withProgress(task), helpers, commands };
     });
+  }
+
+  /** Последние задачи для окна «Задачи» в Desktop. */
+  board() {
+    const active = new Map(this.agents().map((task) => [task.id, task]));
+    return this.#store.recentTasks().map((task) => {
+      const { progress, helpers = 0, commands = 0 } = active.get(task.id) ?? this.withProgress(task);
+      return {
+        number: task.number, title: task.title, worker: NAMES[task.worker], folder: path.basename(task.cwd), session: task.leader, status: task.status,
+        startedAt: Date.parse(`${task.created_at.replace(' ', 'T')}Z`), progress, helpers, commands,
+        state: active.has(task.id) ? this.#state(task, helpers + commands) : ENDED[task.status],
+        actions: active.has(task.id) ? this.#activity.of(task.id).actions : [],
+      };
+    });
+  }
+
+  #state(task, background) {
+    if (task.waits_owner) return 'ждёт твоего ответа';
+    if (this.#activity.of(task.id).running) return 'работает';
+    if (this.#host.busy(task.id)) return 'ждёт команду на Mac';
+    if (this.#watcher.busy(task.id)) return 'ждёт ран или CI';
+    if (background > 0) return 'ждёт подагентов и команды';
+    return this.#worker(task).channel.busy ? 'clodik работает' : 'ждёт';
   }
 
   /** Активная задача этого разговора, undefined для чужих. */
@@ -441,6 +471,7 @@ export class Tasks {
     this.#store.setStatus(task.id, status);
     this.#host.taskEnded(task.id);
     this.#watcher.taskEnded(task.id);
+    this.#activity.forget(task.id);
     const worker = this.#workers.get(task.id);
     this.#workers.delete(task.id);
     if (task.leader) this.#background.stop(task.leader);
@@ -538,8 +569,10 @@ export class Tasks {
         for await (const frame of this.#sessions.follow({ address, maxMessages: SESSION_PAGE }, signal)) {
           const events = frame.type === 'snapshot' ? frame.records.map(({ event }) => event) : [frame.event];
           if (frame.type === 'event') this.#onEvent(sessionId, frame.event);
-          for (const { type, data } of events) {
+          for (const event of events) {
+            const { type, data } = event;
             const eventId = type === 'user/message' && eventIdOf(data.source);
+            this.#activity.record(task.id, event);
             if (eventId) this.#store.markSeen(eventId);
             if (task.worker === 'codex') this.#listen(task, worker, { type, data, eventId }, frame.type === 'event');
             if (type === 'turn/end' && frame.type === 'event') this.#leaderFinished(task, worker, data.reason);

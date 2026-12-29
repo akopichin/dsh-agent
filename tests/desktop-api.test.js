@@ -14,6 +14,7 @@ test('решение принимается только от владельца
   const mailbox = { listening: true, send: (text) => { sent.push(text); return 'Передал Claude'; } };
   const journal = { lastToOwner: 'm1', messages: [{ id: 'm1', text: 'готово' }] };
   const tasks = {
+    board: () => [{ number: 3 }],
     tell: async (number, text) => {
       if (number !== 3) throw new Error(`Агент №${number} сейчас не работает`);
       sent.push([number, text]);
@@ -27,7 +28,7 @@ test('решение принимается только от владельца
   const send = (body, headers = { 'x-dsh-agent': '1' }) => fetch(`http://127.0.0.1:${server.address().port}/`, { method: 'POST', headers, body });
 
   const answer = await send('{"decide":{"id":"a","key":"once"}}');
-  assert.deepEqual(await answer.json(), { pending: [...questions.pending(), ...host.pending()], claude: { last: 'm1', listening: true, messages: [] } });
+  assert.deepEqual(await answer.json(), { tasks: [{ number: 3 }], pending: [...questions.pending(), ...host.pending()], claude: { last: 'm1', listening: true, messages: [] } });
   assert.deepEqual((await (await send('{"claude":{"text":"как дела?"}}')).json()).claude.messages, journal.messages);
   assert.deepEqual(sent.splice(0), ['как дела?']);
   const reply = async (to, text) => (await (await send(JSON.stringify({ reply: { to, text } }))).json()).replied;

@@ -1,6 +1,6 @@
 const BODY_LIMIT = 10_000;
 
-/** Адрес для панели в Desktop: открытые вопросы, команды для Mac, переписка с Claude и ответы агентам. Отвечает только владельцу DSH. */
+/** Адрес для панели в Desktop: открытые вопросы, команды для Mac, переписка с Claude, задачи и ответы агентам. Отвечает только владельцу DSH. */
 export function desktopApi({ host, questions, mailbox, journal, tasks }) {
   /** to: 'claude' или номер агента. */
   const reply = async ({ to, text }) => {
@@ -29,6 +29,7 @@ export function desktopApi({ host, questions, mailbox, journal, tasks }) {
       const replied = message?.text ? await reply(message) : undefined;
       const answer = JSON.stringify({
         replied,
+        tasks: tasks.board(),
         pending: [...questions.pending(), ...host.pending()],
         claude: { last: journal.lastToOwner, listening: mailbox.listening, messages: claude ? journal.messages : [] },
       });
