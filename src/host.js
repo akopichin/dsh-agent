@@ -44,6 +44,7 @@ export class Host {
   #base;
   #notifyLeader;
   #notifyClaude;
+  #showAsk;
   #taskFolder;
   #log;
   #timeoutMs;
@@ -51,13 +52,14 @@ export class Host {
   #running = new Set();
   #reminder;
 
-  /** base: папка, внутри которой лежат все проекты. notifyLeader(task, текст), notifyClaude(текст), taskFolder(task): папка данных задачи, у Claude id пуст. */
-  constructor({ store, telegram, base, notifyLeader, notifyClaude, taskFolder, log = () => {}, timeoutMs = COMMAND_TIMEOUT_MS }) {
+  /** base: папка, внутри которой лежат все проекты. notifyLeader(task, текст), notifyClaude(текст), showAsk({ id, text }): коротко о команде Claude, которая ждёт кнопки, taskFolder(task): папка данных задачи, у Claude id пуст. */
+  constructor({ store, telegram, base, notifyLeader, notifyClaude, showAsk = () => {}, taskFolder, log = () => {}, timeoutMs = COMMAND_TIMEOUT_MS }) {
     this.#store = store;
     this.#telegram = telegram;
     this.#base = fs.realpathSync(base);
     this.#notifyLeader = notifyLeader;
     this.#notifyClaude = notifyClaude;
+    this.#showAsk = showAsk;
     this.#taskFolder = taskFolder;
     this.#log = log;
     this.#timeoutMs = timeoutMs;
@@ -129,7 +131,9 @@ export class Host {
     const question = await this.#commandQuestion(`${CLAUDE_MARK} 🔐 выполнить на Mac?`, folder, command, plan);
     checkLength(question);
     if (this.#sameOpen(null, folder, command, plan)) return;
-    this.#track(this.#show(this.#asQuestion(this.#store.addCommand({ task: null, repo: repoId, folder, command, plan, question, state: 'waiting' }))));
+    const saved = this.#store.addCommand({ task: null, repo: repoId, folder, command, plan, question, state: 'waiting' });
+    this.#showAsk({ id: saved.id, text: [`🔐 ${command}`, `Проект: ${path.basename(folder)}`, ...warnings(plan)].join('\n') });
+    this.#track(this.#show(this.#asQuestion(saved)));
   }
 
   /** Такая же команда, которая ещё ждёт или выполняется. */
@@ -410,13 +414,13 @@ export class Host {
     return { argv: [...argv, '--match-head-commit', sha], needs, push, pr: { title, sha, base } };
   }
 
-  async #commandQuestion(title, folder, command, { needs, push, pr, removed = [], head }) {
+  async #commandQuestion(title, folder, command, plan) {
+    const { needs, push, pr, removed = [], head } = plan;
     if (needs.length === 0) return command;
     const origin = push.length > 0 || removed.length > 0 ? await this.#read(folder, 'remote', 'get-url', '--push', 'origin') : null;
     const changes = [
       ...push.map(({ dst, sha, title }) => `${dst} ← ${short(sha)} «${title}»`),
-      ...push.filter(({ force, old }) => force && old).map(({ dst, old }) => `⚠️ Перезапишет ${dst}, сейчас там ${short(old)}`),
-      ...removed.map(({ name, old }) => `⚠️ Удалит ${name}, сейчас там ${short(old) || 'ничего'}`),
+      ...warnings(plan),
       ...(pr ? [`PR «${pr.title}» → ${pr.base}, коммит ${short(pr.sha)}`] : []),
     ];
     const place = [`Папка: ${folder}`, `Сейчас в ней: ${head.branch}, ${short(head.sha)} «${head.title}»`, origin && `Сервер: ${origin}`].filter(Boolean).join('\n');
@@ -425,6 +429,11 @@ export class Host {
 }
 
 const short = (sha) => sha.slice(0, 8);
+
+const warnings = ({ push, removed = [] }) => [
+  ...push.filter(({ force, old }) => force && old).map(({ dst, old }) => `⚠️ Перезапишет ${dst}, сейчас там ${short(old)}`),
+  ...removed.map(({ name, old }) => `⚠️ Удалит ${name}, сейчас там ${short(old) || 'ничего'}`),
+];
 
 function checkLength(question) {
   if (question.length > QUESTION_LIMIT) throw new Error('Команда слишком длинная, владелец не сможет её прочитать. Раздели её');

@@ -93,6 +93,7 @@ function start(ctx, root, config, log) {
     base: cwd,
     notifyLeader: (task, text) => tasks.notifyLeader(task, text),
     notifyClaude: (text) => mailbox.report(text),
+    showAsk: ({ id, text }) => journal.add({ from: 'Claude', text, ask: id }),
     taskFolder: ({ id }) => path.join(root, 'tasks', id ?? 'claude'),
     log,
   });

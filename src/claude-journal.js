@@ -18,12 +18,12 @@ export class ClaudeJournal {
     this.#messages = readJson(file, { messages: [] }).messages;
   }
 
-  /** Повтор с тем же id отбрасывается: письмо без сети отправляется несколько раз. */
-  add({ id = randomUUID(), from = OWNER, to = OWNER, text }) {
+  /** Повтор с тем же id отбрасывается: письмо без сети отправляется несколько раз. content: { text, ask }, ask: id команды, под которой нужны кнопки. */
+  add({ id = randomUUID(), from = OWNER, to = OWNER, ...content }) {
     if (this.#messages.some((message) => message.id === id)) return;
-    this.#messages = [...this.#messages, { id, at: Date.now(), from, to, text }].slice(-KEEP);
+    this.#messages = [...this.#messages, { id, at: Date.now(), from, to, ...content }].slice(-KEEP);
     writeJson(this.#file, { messages: this.#messages });
-    this.#onAdd({ from, to, text });
+    this.#onAdd({ from, to, ...content });
   }
 
   get messages() {

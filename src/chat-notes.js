@@ -15,8 +15,8 @@ export class ChatNotes {
     this.#load = load;
   }
 
-  add({ from, to, text }) {
-    this.#waiting.push({ from, to, text });
+  add(note) {
+    this.#waiting.push(note);
     return this.flush();
   }
 

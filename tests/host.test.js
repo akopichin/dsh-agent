@@ -23,7 +23,7 @@ function setup(t, { timeoutMs } = {}) {
   git('init', '-q', '-b', 'main');
   git('remote', 'add', 'origin', path.join(root, 'origin.git'));
   const commit = (text) => { git('commit', '-q', '--allow-empty', '-m', text); return git('rev-parse', 'HEAD'); };
-  const env = { root, base, repo, git, commit, replies: [], claude: [], sent: [], removed: [], asked: [] };
+  const env = { root, base, repo, git, commit, replies: [], claude: [], shown: [], sent: [], removed: [], asked: [] };
   commit('начало');
   git('push', '-q', 'origin', 'main');
   git('switch', '-q', '-c', 'feat');
@@ -38,7 +38,7 @@ function setup(t, { timeoutMs } = {}) {
   };
   env.open = () => {
     env.store = new Store(path.join(root, 'state.db'));
-    env.host = new Host({ store: env.store, telegram, base, timeoutMs, notifyLeader: (task, text) => env.replies.push(text), notifyClaude: (text) => env.claude.push(text), taskFolder: ({ id }) => path.join(root, 'tasks', id ?? 'claude'), log: (text) => env.replies.push(`СБОЙ ${text}`) });
+    env.host = new Host({ store: env.store, telegram, base, timeoutMs, notifyLeader: (task, text) => env.replies.push(text), notifyClaude: (text) => env.claude.push(text), showAsk: (ask) => env.shown.push(ask), taskFolder: ({ id }) => path.join(root, 'tasks', id ?? 'claude'), log: (text) => env.replies.push(`СБОЙ ${text}`) });
     env.host.start();
   };
   env.close = async () => { await env.host.close(); env.store.close(); };
@@ -376,6 +376,7 @@ test('команда Claude: кнопка на каждую, уходит пок
   await wait(() => env.asked.length === 1);
   assert.match(env.asked[0].text, new RegExp(`^💬 Claude: 🔐[^]*git push origin feat\\n\\nrefs/heads/feat ← ${env.sha.slice(0, 8)} «новое»`));
   assert.deepEqual(env.asked[0].buttons.map(({ label }) => label), ['Выполнить', 'Отклонить']);
+  assert.deepEqual(env.shown, [{ id: env.host.pending()[0].id, text: '🔐 git push origin feat\nПроект: proj' }]);
   assert.equal(env.press(0, 'task'), false);
   assert.equal(env.remote('refs/heads/feat'), '');
   env.commit('ещё новее');
@@ -385,6 +386,17 @@ test('команда Claude: кнопка на каждую, уходит пок
   assert.match(env.claude[0], /^\[команда на Mac, код 0\]/);
   assert.deepEqual(env.replies, []);
   assert.equal(fs.readdirSync(path.join(env.root, 'tasks', 'claude', 'commands')).length, 1);
+});
+
+test('команда Claude: короткое сообщение предупреждает, что ветка будет перезаписана или удалена', async (t) => {
+  const env = setup(t);
+  env.git('push', '-q', 'origin', 'feat');
+  await env.order('git push -f origin feat');
+  await env.order('git push origin --delete feat');
+  const was = `сейчас там ${env.sha.slice(0, 8)}`;
+  assert.match(env.shown[0].text, new RegExp(`\\n⚠️ Перезапишет refs/heads/feat, ${was}$`));
+  assert.match(env.shown[1].text, new RegExp(`\\n⚠️ Удалит refs/heads/feat, ${was}$`));
+  await wait(() => env.asked.length === 2);
 });
 
 test('команда Claude: договорённости не действуют, чтение тоже спрашивает, отказ и запрет доходят', async (t) => {

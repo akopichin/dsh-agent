@@ -2,7 +2,7 @@
 window.__ModuleLoader__.load({
   id: 'dsh-agent',
   factory(require) {
-    const { createElement: h, useCallback, useEffect, useRef, useState } = require('react');
+    const { createElement: h, useCallback, useEffect, useRef, useState, useSyncExternalStore } = require('react');
 
     const REFRESH_MS = 3000;
     const buttonStyle = {
@@ -60,12 +60,37 @@ window.__ModuleLoader__.load({
 
     const inputStyle = { flex: '1 1 240px', padding: '8px 12px', font: 'inherit', color: 'inherit', background: 'transparent', border: '1px solid #8886', borderRadius: 8 };
 
+    /** Что ждёт ответа владельца, по последнему ответу плагина. null: ещё не знаем. */
+    let pending = null;
+    const watchers = new Set();
+    const watchPending = (watcher) => {
+      watchers.add(watcher);
+      return () => watchers.delete(watcher);
+    };
+    const usePending = () => useSyncExternalStore(watchPending, () => pending);
+
     async function ask(body) {
       const response = await fetch('/dsh-agent/api', {
         method: 'POST', headers: { 'content-type': 'application/json', 'x-dsh-agent': '1' }, body: JSON.stringify(body),
       });
       if (!response.ok) throw new Error(`DSH ответил ${response.status}`);
-      return response.json();
+      const answer = await response.json();
+      pending = answer.pending;
+      watchers.forEach((watcher) => watcher());
+      return answer;
+    }
+
+    /** Кнопки под командой в переписке: тот же вопрос, что в Telegram и под «🔐 Ждёт ответа». */
+    function Decision({ id }) {
+      const waiting = usePending();
+      const [error, setError] = useState('');
+      if (waiting === null) return null;
+      const question = waiting.find((item) => item.id === id);
+      if (!question) return h('div', { style: { ...authorStyle, marginTop: 8 } }, 'Ответ получен, кнопки закрыты');
+      const decide = (key) => ask({ decide: { id, key } }).then(() => setError(''), (failure) => setError(`Нет связи с помощником: ${failure.message}`));
+      return h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 8 } },
+        question.options.map(({ key, label }) => h('button', { key, type: 'button', style: buttonStyle, onClick: () => decide(key) }, label)),
+        error && h('div', { role: 'alert' }, error));
     }
 
     const SEEN = 'dsh-agent/claude-seen';
@@ -151,9 +176,9 @@ window.__ModuleLoader__.load({
               h('button', { type: 'button', className: 'dsh-agent-close', title: 'Закрыть', 'aria-label': 'Закрыть', onClick: () => dialog.current.close() }, '×')),
             h('div', { ref: list, className: 'dsh-agent-messages', tabIndex: 0, role: 'log' },
               chat.messages.length === 0 && h('div', { className: 'dsh-agent-empty' }, 'Сообщений пока нет.'),
-              chat.messages.map(({ id, at, from, to, text }) => h('div', { key: id, className: 'dsh-agent-message', 'data-mine': from === 'Ты' },
+              chat.messages.map(({ id, at, from, to, text, ask: command }) => h('div', { key: id, className: 'dsh-agent-message', 'data-mine': from === 'Ты' },
                 h('div', { className: 'dsh-agent-meta' }, `${from} → ${to}, ${new Date(at).toLocaleString('ru', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`),
-                h('div', { className: 'dsh-agent-bubble' }, text)))),
+                h('div', { className: 'dsh-agent-bubble' }, text, command && h(Decision, { id: command }))))),
             error && h('div', { role: 'alert', className: 'dsh-agent-alert' }, error),
             h('div', { style: { padding: '0 16px 16px' } },
               h(Composer, { label: 'Сообщение Claude', input, onSend: (text) => refresh({ text }) })))));
@@ -200,7 +225,8 @@ window.__ModuleLoader__.load({
       return h('div', { style: noteStyle },
         h('div', { style: authorStyle }, `${data.from} → ${data.to}`),
         data.text,
-        to && h(Reply, { to, name: data.from }));
+        data.ask && h(Decision, { id: data.ask }),
+        to && !data.ask && h(Reply, { to, name: data.from }));
     }
 
     /** Сообщения мимо помощника в его разговоре: их пишет ChatNotes. */
@@ -217,7 +243,7 @@ window.__ModuleLoader__.load({
     };
 
     function Permissions({ wide }) {
-      const [pending, setPending] = useState([]);
+      const waiting = usePending() ?? [];
       const [error, setError] = useState('');
       const dialog = useRef(null);
       const closeButton = useRef(null);
@@ -227,7 +253,7 @@ window.__ModuleLoader__.load({
       };
       const refresh = useCallback(async (body = {}) => {
         try {
-          setPending((await ask(body)).pending);
+          await ask(body);
           setError('');
         } catch (failure) {
           setError(`Нет связи с помощником: ${failure.message}`);
@@ -243,13 +269,13 @@ window.__ModuleLoader__.load({
         const timer = setInterval(refresh, REFRESH_MS);
         return () => clearInterval(timer);
       }, [refresh]);
-      if (pending.length === 0) return null;
-      const label = `Ждёт ответа: ${pending.length}`;
+      if (waiting.length === 0) return null;
+      const label = `Ждёт ответа: ${waiting.length}`;
       return h('div', { style: { display: 'contents' } },
         h('button', { type: 'button', style: { ...buttonStyle, borderColor: '#d9822b' }, title: label, 'aria-label': label, onClick: show }, wide ? `🔐 ${label}` : '🔐'),
         h('dialog', { ref: dialog, style: dialogStyle, 'aria-label': 'Вопросы и разрешения' },
           error && h('p', { role: 'alert' }, error),
-          pending.map(({ id, text, options, custom }) => h('section', { key: id },
+          waiting.map(({ id, text, options, custom }) => h('section', { key: id },
             h('pre', { style: textStyle }, text),
             h('div', { style: rowStyle }, options.map((option) => h('button', {
               key: option.key, type: 'button', style: buttonStyle, onClick: () => refresh({ decide: { id, key: option.key } }),
