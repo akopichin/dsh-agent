@@ -41,6 +41,7 @@ export class ChatBridge {
   #commands;
   #onEvent;
   #tasks;
+  #holdTimeout;
   #show;
   #transcribe;
   #decide;
@@ -67,7 +68,7 @@ export class ChatBridge {
    * commands: { '/имя': (параметр) => текст ответа }, работают без модели.
    * onEvent(событие) получает новые события сессии.
    */
-  constructor({ sessions, telegram, state, save, cwd, commands = {}, onEvent = () => {}, tasks, show = async () => {}, transcribe, keepFile, decide = () => false, toClaude = () => {}, log = () => {}, retryDelayMs = 2000 }) {
+  constructor({ sessions, telegram, state, save, cwd, commands = {}, onEvent = () => {}, tasks, show = async () => {}, transcribe, keepFile, decide = () => false, toClaude = () => {}, holdTimeout = () => {}, log = () => {}, retryDelayMs = 2000 }) {
     this.#sessions = sessions;
     this.#telegram = telegram;
     this.#questions = new OwnerQuestions(telegram);
@@ -81,6 +82,7 @@ export class ChatBridge {
     this.#transcribe = transcribe;
     this.#decide = decide;
     this.#toClaude = toClaude;
+    this.#holdTimeout = holdTimeout;
     this.#keepFile = keepFile;
     this.#log = log;
     this.#retryDelayMs = retryDelayMs;
@@ -132,7 +134,10 @@ export class ChatBridge {
   answer(request, next) {
     if (this.#owns(request)) return this.#pauseTyping(this.#questions.answer(request, next));
     const task = this.#tasks?.ofSession(request.agent?.session.id);
-    return task ? this.#questions.answer(request, next, agentName(task)) : next();
+    if (!task) return next();
+    // Вопросу о доступе к приложению DSH даёт 30 секунд: с телефона не успеть.
+    if (request.timeout) this.#holdTimeout(request);
+    return this.#questions.answer(request, next, agentName(task));
   }
 
   #owns({ agent }) {

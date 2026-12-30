@@ -47,6 +47,10 @@ test('ограничения получают только Codex и его по�
   assert.equal((await decide('мой разговор', 'git push')).kind, 'allow');
   assert.equal((await decide('codex', '', 'mcp__github__create_issue')).kind, 'ask');
   assert.equal((await decide('мой разговор', '', 'mcp__github__create_issue')).kind, 'allow');
+  // Программу владелец разрешает целиком, её шаги второй раз не спрашивают.
+  const step = (name, callId) => listeners['tools/pre-execute']({ name, callId, rootCallId: 'c1', arguments: {}, agent: { session: { id: 'codex' } } }, async () => ({ kind: 'allow' }));
+  assert.equal((await step('cua_run_code', 'c1')).kind, 'ask');
+  assert.equal((await step('cua', 'c1:ptc:1')).kind, 'allow');
   assert.equal(shell.resolve({ command: 'x', dshEnv: { DSH_SESSION_ID: 'codex' } }).env.GIT_TERMINAL_PROMPT, '0');
   assert.equal(shell.resolve({ command: 'x', dshEnv: { DSH_SESSION_ID: 'другой' } }).env, undefined);
   assert.equal(shell.resolve({ command: 'x' }).env, undefined);

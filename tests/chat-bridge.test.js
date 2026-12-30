@@ -106,7 +106,7 @@ function setup(t, sessions = new FakeSessions(), saved = { ...EMPTY_CHAT }, comm
   const telegram = new FakeTelegram();
   const stop = new AbortController();
   const env = { sessions, telegram, saved, stop: () => stop.abort() };
-  const bridge = new ChatBridge({ sessions, telegram, state: saved, save: (state) => { env.saved = state; }, cwd: '/w', commands, onEvent, tasks: { mainReady() {}, seenByMain() {}, ofSession: (id) => (id === 'codex' ? { number: 3, worker: 'codex', title: 'релиз' } : undefined), tell: async (...args) => { (env.told ??= []).push(args); if (args[0] === 7) throw new Error('Агент №7 сейчас не работает'); return `Передал №${args[0]}`; }, ownerAnswer: async (...args) => { env.answered = args; if (args[2] === 'поздно') throw new Error('Такой активной задачи нет'); return 'Передал clodik дословно.'; } }, show: async (...args) => { env.shown = args; }, transcribe: async (audio) => { if (`${audio}` === 'шум') throw new Error('нет программы'); return `${audio}`.trim(); }, keepFile: (id, name) => `/mail/${id}/${name}`, decide: (...args) => { env.decided = args; return args[1] === 'once'; }, toClaude: (text) => { (env.claude ??= []).push(text); }, retryDelayMs: 1 });
+  const bridge = new ChatBridge({ sessions, telegram, state: saved, save: (state) => { env.saved = state; }, cwd: '/w', commands, onEvent, tasks: { mainReady() {}, seenByMain() {}, ofSession: (id) => (id === 'codex' ? { number: 3, worker: 'codex', title: 'релиз' } : undefined), tell: async (...args) => { (env.told ??= []).push(args); if (args[0] === 7) throw new Error('Агент №7 сейчас не работает'); return `Передал №${args[0]}`; }, ownerAnswer: async (...args) => { env.answered = args; if (args[2] === 'поздно') throw new Error('Такой активной задачи нет'); return 'Передал clodik дословно.'; } }, show: async (...args) => { env.shown = args; }, transcribe: async (audio) => { if (`${audio}` === 'шум') throw new Error('нет программы'); return `${audio}`.trim(); }, keepFile: (id, name) => `/mail/${id}/${name}`, decide: (...args) => { env.decided = args; return args[1] === 'once'; }, toClaude: (text) => { (env.claude ??= []).push(text); }, holdTimeout: ({ timeout }) => { (env.held ??= []).push(timeout.id); }, retryDelayMs: 1 });
   env.bridge = bridge;
   env.done = bridge.run(stop.signal);
   t.after(async () => { stop.abort(); await env.done; });
@@ -481,6 +481,15 @@ test('разрешение для Codex спрашивается в Telegram с 
   assert.match(telegram.sent[0], /№3 Codex «релиз»\. Разрешить bash\?[^]*rm x/);
   telegram.press(3, '', telegram.buttons, 1);
   assert.equal(await decision, 'rejected');
+});
+
+test('вопрос со сроком ждёт владельца, чужой вопрос не трогаем', async (t) => {
+  const env = setup(t);
+  const questions = [{ id: 'q', question: 'Открыть Safari?', options: [{ label: 'Allow for this session' }, { label: 'Deny' }], intent: { kind: 'approval' } }];
+  const ask = (id) => env.bridge.answer({ agent: { session: { id } }, questions, timeout: { id: `срок-${id}` } }, async () => 'Desktop');
+  assert.equal(await ask('чужой'), 'Desktop');
+  await ask('codex');
+  assert.deepEqual(env.held, ['срок-codex']);
 });
 
 test('вопросы и разрешения Codex видны в Desktop, и ответить можно там', async (t) => {

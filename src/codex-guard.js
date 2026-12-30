@@ -66,7 +66,9 @@ export function guardCodex(ctx, isCodex) {
     const refusal = exec.name === 'bash' && refusalFor(String(exec.arguments?.command ?? ''));
     if (refusal) return { kind: 'deny', reason: refusal };
     const decision = await next();
-    return decision.kind === 'allow' && needsOwner(exec.name) ? { kind: 'ask', reason: 'Инструмент может что-то изменить за пределами проекта' } : decision;
+    // Шаг внутри программы cua_run_code: её текст владелец уже видел целиком и разрешил.
+    const inside = exec.rootCallId !== undefined && exec.rootCallId !== exec.callId;
+    return decision.kind === 'allow' && !inside && needsOwner(exec.name) ? { kind: 'ask', reason: 'Инструмент может что-то изменить за пределами проекта' } : decision;
   }, { prepend: true });
   // Место, где DSH собирает любую команду терминала, в том числе фоновую.
   ctx.effect(() => {

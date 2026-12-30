@@ -10,15 +10,20 @@ test('владельцу уходят его файлы, а ключи и скр
   const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'home-')));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const put = (name) => { const file = path.join(home, name); fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, 'x'); return file; };
-  const find = (name) => ownerFile(name, { folder: path.join(home, 'work/afm'), data: path.join(home, '.dsh-agent/tasks'), home });
+  const find = (name) => ownerFile(name, { folder: path.join(home, 'work/afm'), data: path.join(home, '.dsh-agent/tasks'), home, dsh: path.join(home, '.dsh') });
 
   const report = put('work/afm/.worktrees/a/отчёт.pdf');
   const log = put('.dsh-agent/tasks/t1/commands/1.log');
   assert.equal(find('.worktrees/a/отчёт.pdf'), report);
   assert.equal(find('~/work/afm/.worktrees/a/отчёт.pdf'), report);
   assert.equal(find(log), log);
+  // Скриншоты и документы DSH складывает в свою скрытую папку.
+  for (const name of ['.dsh/attachments/v1/ab/окно.png', '.dsh/cache/attachments/ab/окно.png', '.dsh/office-kit/outputs/отчёт.docx']) {
+    const file = put(name);
+    assert.equal(find(file), file);
+  }
 
-  for (const name of ['.ssh/config', '.afm/secrets/bot', '.dsh-agent/state.db', 'Library/a.txt', 'work/afm/.env.local', 'work/afm/secrets.env', 'work/afm/server.pem']) {
+  for (const name of ['.ssh/config', '.afm/secrets/bot', '.dsh-agent/state.db', '.dsh/.credentials.yaml', '.dsh/sessions/a.jsonl', 'Library/a.txt', 'work/afm/.env.local', 'work/afm/secrets.env', 'work/afm/server.pem']) {
     assert.throws(() => find(put(name)), /ключи или настройки/, name);
   }
   fs.symlinkSync(path.join(home, '.ssh/config'), path.join(home, 'work/afm/безобидный.txt'));

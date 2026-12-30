@@ -205,6 +205,9 @@ function start(ctx, root, config, log) {
     show: showMain,
     decide: (id, key) => host.decide(id, key),
     toClaude: (text) => mailbox.relay('Помощник', text),
+    holdTimeout: ({ agent, timeout }) => {
+      try { ctx.get('userQuestions')?.holdTimeout(agent, timeout.id); } catch (error) { log(`срок вопроса не снят: ${error.message}`); }
+    },
     // Папку mail видит и Claude из контейнера.
     keepFile: (id, name, data) => keepFile(path.join(mail, 'files'), id, name, data),
     transcribe: (audio, signal) => transcribe(audio, { model: path.join(root, 'whisper.bin'), signal }),
