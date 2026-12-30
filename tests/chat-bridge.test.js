@@ -106,7 +106,7 @@ function setup(t, sessions = new FakeSessions(), saved = { ...EMPTY_CHAT }, comm
   const telegram = new FakeTelegram();
   const stop = new AbortController();
   const env = { sessions, telegram, saved, stop: () => stop.abort() };
-  const bridge = new ChatBridge({ sessions, telegram, state: saved, save: (state) => { env.saved = state; }, cwd: '/w', commands, onEvent, tasks: { mainReady() {}, seenByMain() {}, ofSession: (id) => (id === 'codex' ? { number: 3, worker: 'codex', title: 'релиз' } : undefined), tell: async (...args) => { (env.told ??= []).push(args); if (args[0] === 7) throw new Error('Агент №7 сейчас не работает'); return `Передал №${args[0]}`; }, ownerAnswer: async (...args) => { env.answered = args; if (args[2] === 'поздно') throw new Error('Такой активной задачи нет'); return 'Передал clodik дословно.'; } }, show: async (...args) => { env.shown = args; }, transcribe: async (audio) => { if (`${audio}` === 'шум') throw new Error('нет программы'); return `${audio}`.trim(); }, keepFile: (id, name) => `/mail/${id}/${name}`, decide: (...args) => { env.decided = args; return args[1] === 'once'; }, toClaude: (text) => { (env.claude ??= []).push(text); }, holdTimeout: ({ timeout }) => { (env.held ??= []).push(timeout.id); }, retryDelayMs: 1 });
+  const bridge = new ChatBridge({ sessions, telegram, state: saved, save: (state) => { env.saved = state; }, cwd: '/w', commands, onEvent, tasks: { byNumber: (number) => { if (number !== '3') throw new Error(`Агент №${number} сейчас не работает`); return { number: 3, worker: 'codex', title: 'релиз' }; }, stopByNumber: (number) => { (env.stopped ??= []).push(number); return `⏹ Остановил №${number}`; }, mainReady() {}, seenByMain() {}, ofSession: (id) => (id === 'codex' ? { number: 3, worker: 'codex', title: 'релиз' } : undefined), tell: async (...args) => { (env.told ??= []).push(args); if (args[0] === 7) throw new Error('Агент №7 сейчас не работает'); return `Передал №${args[0]}`; }, ownerAnswer: async (...args) => { env.answered = args; if (args[2] === 'поздно') throw new Error('Такой активной задачи нет'); return 'Передал clodik дословно.'; } }, show: async (...args) => { env.shown = args; }, transcribe: async (audio) => { if (`${audio}` === 'шум') throw new Error('нет программы'); return `${audio}`.trim(); }, keepFile: (id, name) => `/mail/${id}/${name}`, decide: (...args) => { env.decided = args; return args[1] === 'once'; }, toClaude: (text) => { (env.claude ??= []).push(text); }, holdTimeout: ({ timeout }) => { (env.held ??= []).push(timeout.id); }, retryDelayMs: 1 });
   env.bridge = bridge;
   env.done = bridge.run(stop.signal);
   t.after(async () => { stop.abort(); await env.done; });
@@ -481,6 +481,25 @@ test('разрешение для Codex спрашивается в Telegram с 
   assert.match(telegram.sent[0], /№3 Codex «релиз»\. Разрешить bash\?[^]*rm x/);
   telegram.press(3, '', telegram.buttons, 1);
   assert.equal(await decision, 'rejected');
+});
+
+test('«Стоп» под списком агентов переспрашивает и останавливает', async (t) => {
+  const buttons = [{ label: '⏹ Стоп №3 релиз', data: 'stop:3' }, { label: '⏹ Стоп №7 старый', data: 'stop:7' }];
+  const env = setup(t, undefined, undefined, { '/agents': () => ({ text: 'работают', buttons }) });
+  const { telegram } = env;
+  telegram.write(1, '/agents');
+  await wait(() => telegram.sent.length === 1);
+  assert.deepEqual(telegram.buttons, buttons);
+  telegram.press(2, 'работают', buttons, 0);
+  await wait(() => telegram.sent.length === 2);
+  assert.match(telegram.sent[1], /Остановить №3 Codex «релиз»\?/);
+  assert.equal(env.stopped, undefined);
+  telegram.press(3, '', telegram.buttons, 0);
+  await wait(() => telegram.sent.length === 3);
+  assert.deepEqual(env.stopped, ['3']);
+  telegram.press(4, 'работают', buttons, 1);
+  await wait(() => telegram.sent.length === 4);
+  assert.equal(telegram.sent[3], 'Агент №7 сейчас не работает');
 });
 
 test('вопрос со сроком ждёт владельца, чужой вопрос не трогаем', async (t) => {

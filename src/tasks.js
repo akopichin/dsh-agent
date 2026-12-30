@@ -307,6 +307,13 @@ export class Tasks {
     return left;
   }
 
+  /** Владелец нажал «Стоп» в списке. Возвращает, что ему ответить. */
+  stopByNumber(number) {
+    const task = this.byNumber(number);
+    const left = this.stop(task.id);
+    return [`⏹ Остановил ${agentName(task)}.`, left.length > 0 && `Продолжает идти без присмотра: ${left.join('; ')}`].filter(Boolean).join('\n\n');
+  }
+
   async finish(task, { ok, result }) {
     if (ok && this.#host.busy(task.id)) throw new Error('Команда на Mac ещё выполняется или ждёт ответа владельца. Дождись её итога');
     const watched = this.#watcher.open(task.id);

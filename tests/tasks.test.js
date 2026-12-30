@@ -8,7 +8,7 @@ import { test } from 'node:test';
 
 import { Store } from '../src/store.js';
 import { Tasks } from '../src/tasks.js';
-import { describeAgents, toolsFor } from '../src/tools.js';
+import { describeAgents, stopButtons, toolsFor } from '../src/tools.js';
 
 const wait = async (check) => { while (!check()) await new Promise((resolve) => { setTimeout(resolve, 2); }); };
 
@@ -487,6 +487,17 @@ test('прямое сообщение clodik: ответ приходит и в�
   await wait(() => env.owner.length === 1 && env.sessions.to('ведущий1').length === 3);
   assert.match(env.owner[0], /№1 clodik «релиз»\n\nпочти/);
   assert.match(env.sessions.to('ведущий1')[1], /ему не пересылай/);
+});
+
+test('кнопка «Стоп» останавливает агента по номеру', async (t) => {
+  const env = setup(t);
+  await env.begin('codex');
+  assert.deepEqual(stopButtons(env.tasks.agents()), [{ label: '⏹ Стоп №1 релиз', data: 'stop:1' }]);
+  env.watcher.left = ['ран r1'];
+  assert.match(env.tasks.stopByNumber('1'), /Остановил №1 Codex «релиз»[^]*без присмотра: ран r1/);
+  assert.deepEqual(env.tasks.agents(), []);
+  assert.deepEqual(env.background.stopped, ['ведущий1']);
+  assert.throws(() => env.tasks.stopByNumber('1'), /не работает/);
 });
 
 test('пока работают подагенты, Codex не торопят, потом просят продолжить', async (t) => {

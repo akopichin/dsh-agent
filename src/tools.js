@@ -155,4 +155,12 @@ export function describeAgents(agents, claude) {
   return lines.join('\n\n');
 }
 
+const BUTTON_TITLE_LIMIT = 30;
+
+/** Кнопки «Стоп» под списком агентов, по одной на каждого. Нажатие разбирает ChatBridge. */
+export const stopButtons = (agents) => agents.map(({ number, title }) => {
+  const short = title.length > BUTTON_TITLE_LIMIT ? `${title.slice(0, BUTTON_TITLE_LIMIT)}…` : title;
+  return { label: `⏹ Стоп №${number} ${short}`, data: `stop:${number}` };
+});
+
 const STATUS = { active: 'идёт', done: 'закончена', failed: 'не удалась', stopped: 'остановлена' };

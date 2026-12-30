@@ -29,7 +29,7 @@ import { Store } from './src/store.js';
 import { agentName, Tasks } from './src/tasks.js';
 import { MENU } from './src/telegram-menu.js';
 import { Telegram } from './src/telegram.js';
-import { describe, describeAgents, describeTask, listForClaude } from './src/tools.js';
+import { describe, describeAgents, describeTask, listForClaude, stopButtons } from './src/tools.js';
 import { Watcher } from './src/watcher.js';
 
 export const name = 'dsh-agent';
@@ -176,13 +176,20 @@ function start(ctx, root, config, log) {
     running: () => store.commandsIn('running').map(({ command }) => command),
     tell: (text) => telegram.send(text, stop.signal).catch((error) => { if (!stop.signal.aborted) log(`перезапуск: ${error.message}`); }),
   });
-  const showAgents = () => describeAgents(tasks.agents(), mailbox.listening);
+  const showAgents = () => {
+    const agents = tasks.agents();
+    return { text: describeAgents(agents, mailbox.listening), buttons: stopButtons(agents) };
+  };
+  const showTasks = () => {
+    const agents = tasks.agents();
+    return { text: describe(agents, 'Активных задач нет. О прошлых спроси помощника словами.'), buttons: stopButtons(agents) };
+  };
   const commands = {
     '/claude': (text) => mailbox.send(text),
     '/agents': showAgents,
     // Прежнее имя /agents.
     '/list': showAgents,
-    '/tasks': () => describe(tasks.agents(), 'Активных задач нет. О прошлых спроси помощника словами.'),
+    '/tasks': showTasks,
     '/brain': (model) => (model ? brain.use(model) : brain.describe()),
     '/brain_backup': (model) => (model ? brain.setBackup(model) : brain.describe()),
     '/heal': (task) => tasks.heal(task),

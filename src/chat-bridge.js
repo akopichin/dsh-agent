@@ -12,6 +12,7 @@ const COMMAND = /^(\/\w+)(?:\s+(\S[^]*))?$/;
 const AGENT_REPLY = /^🤖 №(\d+) |^↩️ .*\(№(\d+)\)$/m;
 const AGENT_COMMAND = /^\/(\d+)$/;
 const HOST_BUTTON = /^host:([\da-f]+):(\w+)$/;
+const STOP_BUTTON = /^stop:(\d+)(:yes)?$/;
 const MAIN_PRESET = 'dsh-agent-main';
 // Telegram гасит «печатает…» через 5 секунд.
 const TYPING_EVERY_MS = 4000;
@@ -192,8 +193,12 @@ export class ChatBridge {
     const [, command, argument] = COMMAND.exec(text) ?? [];
     const [, agent] = AGENT_COMMAND.exec(command ?? '') ?? [];
     if (agent) await this.#tellAgent(agent, argument, signal);
-    else if (command && Object.hasOwn(this.#commands, command)) await this.#telegram.send(await this.#runCommand(command, argument), signal);
-    else return false;
+    else if (command && Object.hasOwn(this.#commands, command)) {
+      const answer = await this.#runCommand(command, argument);
+      // Ответ с кнопками: { text, buttons }.
+      if (typeof answer === 'string') await this.#telegram.send(answer, signal);
+      else await this.#telegram.send(answer.text, signal, { buttons: answer.buttons });
+    } else return false;
     return true;
   }
 
@@ -286,6 +291,8 @@ export class ChatBridge {
       if (!this.#decide(commandId, key)) await this.#telegram.send('Этот запрос уже закрыт.', signal);
       return undefined;
     }
+    const [, agent, sure] = STOP_BUTTON.exec(data) ?? [];
+    if (agent) return this.#stopAgent(agent, sure, message, signal);
     const { kind, closed } = this.#questions.takeButton(data);
     if (!closed) return undefined;
     this.#telegram.removeButtons(message.message_id);
@@ -294,6 +301,22 @@ export class ChatBridge {
     const label = message.reply_markup?.inline_keyboard.flat().find((button) => button.callback_data === data)?.text;
     if (label === undefined) return this.#telegram.send('Этот вопрос уже закрыт, ответь сообщением.', signal);
     return this.#prompt(`tg-${updateId}-${message.message_id}`, [{ type: 'text', text: `Отвечаю на вопрос «${message.text}»: ${label}` }], signal);
+  }
+
+  /** Остановку не отменить, а в списке легко нажать случайно, поэтому переспрашивает. */
+  async #stopAgent(number, sure, message, signal) {
+    try {
+      if (sure) {
+        this.#telegram.removeButtons(message.message_id);
+        await this.#telegram.send(this.#tasks.stopByNumber(number), signal);
+        return;
+      }
+      const question = `Остановить ${agentName(this.#tasks.byNumber(number))}? Продолжить его потом нельзя, сделанное в файлах останется.`;
+      await this.#telegram.send(question, signal, { buttons: [{ label: `⏹ Да, остановить №${number}`, data: `stop:${number}:yes` }] });
+    } catch (error) {
+      signal.throwIfAborted();
+      await this.#telegram.send(error.message, signal);
+    }
   }
 
   /** Повтор с тем же requestId DSH отбрасывает, поэтому после сбоя сообщение не задвоится. */
