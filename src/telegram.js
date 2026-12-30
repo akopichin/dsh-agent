@@ -23,6 +23,13 @@ const KINDS = [
   { method: 'sendAnimation', field: 'animation', types: ['.gif'] },
   { method: 'sendAudio', field: 'audio', types: ['.mp3', '.m4a'] },
 ];
+/** Начало файла: по нему узнаём картинку без расширения, так DSH хранит скриншоты. */
+const SIGNATURES = [
+  ['.png', /^\x89PNG/],
+  ['.jpg', /^\xff\xd8\xff/],
+  ['.webp', /^RIFF[^]{4}WEBP/],
+  ['.gif', /^GIF8/],
+];
 const PLAIN_PART = new RegExp(`[^]{1,${MESSAGE_LIMIT}}`, 'g');
 
 /** Telegram отказал. Сбой сети выглядит иначе: это обычная ошибка fetch. */
@@ -85,21 +92,22 @@ export class Telegram {
     const { size } = fs.statSync(file);
     if (size === 0) throw new Error('Файл пустой, Telegram такие не принимает.');
     if (size > FILE_LIMIT) throw new Error(`Файл ${Math.ceil(size / MB)} МБ, а бот может отправить до ${FILE_LIMIT / MB} МБ. Сожми его или раздели на части.`);
-    const type = path.extname(file).toLowerCase();
+    const name = nameOf(file);
+    const type = path.extname(name).toLowerCase();
     const kind = KINDS.find(({ types, limit = FILE_LIMIT }) => !asFile && types.includes(type) && size <= limit) ?? DOCUMENT;
     const long = caption.length > CAPTION_LIMIT;
-    await this.#upload(kind, file, long ? '' : caption, signal);
+    await this.#upload(kind, file, name, long ? '' : caption, signal);
     if (long) await this.send(caption, signal, { plain: true });
   }
 
-  async #upload({ method, field, extra }, file, caption, signal) {
-    const params = { chat_id: this.#chatId, caption, ...extra, file: { field, name: path.basename(file), content: new Blob([await fs.promises.readFile(file)]) } };
+  async #upload({ method, field, extra }, file, name, caption, signal) {
+    const params = { chat_id: this.#chatId, caption, ...extra, file: { field, name, content: new Blob([await fs.promises.readFile(file)]) } };
     try {
       await this.#persist(method, params, signal);
     } catch (error) {
       // Бывает слишком длинная картинка или незнакомый кодек: документом дойдёт и такое.
       if (error.code !== 400 || method === DOCUMENT.method) throw error;
-      await this.#upload(DOCUMENT, file, caption, signal);
+      await this.#upload(DOCUMENT, file, name, caption, signal);
     }
   }
 
@@ -176,6 +184,21 @@ export class Telegram {
     if (!answer.ok) throw new TelegramError(answer);
     return answer.result;
   }
+}
+
+/** Имя для Telegram. Картинке без расширения добавляет его. */
+function nameOf(file) {
+  const name = path.basename(file);
+  if (path.extname(name) !== '') return name;
+  const start = Buffer.alloc(12);
+  const descriptor = fs.openSync(file, 'r');
+  try {
+    fs.readSync(descriptor, start, 0, start.length, 0);
+  } finally {
+    fs.closeSync(descriptor);
+  }
+  const [type = ''] = SIGNATURES.find(([, signature]) => signature.test(start.toString('latin1'))) ?? [];
+  return name + type;
 }
 
 /** Файл Telegram принимает только формой, остальное проще слать JSON. */

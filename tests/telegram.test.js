@@ -156,6 +156,17 @@ test('картинка, видео и музыка видны в чате, ос�
   assert.deepEqual([chat, caption, document.name, document.size], ['7', 'подпись', 'отчёт.pdf', 4]);
 });
 
+test('скриншот DSH без расширения виден картинкой', async (t) => {
+  const { telegram, calls, file } = await serveFiles(t);
+  for (const [name, start] of [['aa', '\x89PNG\r\n'], ['bb', '\xff\xd8\xff\xe0'], ['cc', 'RIFF\x0a\x00\x00\x00WEBP'], ['dd', 'просто текст']]) {
+    const saved = file(name);
+    fs.writeFileSync(saved, Buffer.from(start, name === 'dd' ? 'utf8' : 'latin1'));
+    await telegram.sendFile(saved, '', signal());
+  }
+  assert.deepEqual(calls.map(({ method, params }) => [method, (params.photo ?? params.document).name]),
+    [['sendPhoto', 'aa.png'], ['sendPhoto', 'bb.jpg'], ['sendPhoto', 'cc.webp'], ['sendDocument', 'dd']]);
+});
+
 test('сбой пережидается, непонятая картинка уходит документом, длинная подпись не теряется', async (t) => {
   const { telegram, calls, file } = await serveFiles(t, (method, number) => {
     if (number === 1) return { ok: false, error_code: 502, description: 'Bad Gateway' };
