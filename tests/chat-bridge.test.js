@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter, on } from 'node:events';
 import { test } from 'node:test';
 
+import { COMPUTER_REASON } from '../src/codex-guard.js';
 import { ChatBridge, EMPTY_CHAT } from '../src/chat-bridge.js';
 
 const wait = async (check) => { while (!check()) await new Promise((resolve) => { setTimeout(resolve, 2); }); };
@@ -481,6 +482,12 @@ test('разрешение для Codex спрашивается в Telegram с 
   assert.match(telegram.sent[0], /№3 Codex «релиз»\. Разрешить bash\?[^]*rm x/);
   telegram.press(3, '', telegram.buttons, 1);
   assert.equal(await decision, 'rejected');
+
+  const computer = bridge.approve({ agent, toolName: 'cua_run_code', callId: 'c1', reason: COMPUTER_REASON }, never);
+  await wait(() => telegram.sent.length === 2);
+  assert.equal(telegram.buttons[0].label, 'Разрешить на всю задачу');
+  telegram.press(4, '', telegram.buttons, 0);
+  assert.equal(await computer, 'allowed-once');
 });
 
 test('«Стоп» под списком агентов переспрашивает и останавливает', async (t) => {

@@ -36,6 +36,8 @@ export function guardedEnv(cache = path.join(os.tmpdir(), 'dsh-agent-cache')) {
 
 export const refusalFor = (command) => (HOST_ONLY.some((pattern) => pattern.test(command)) ? REFUSAL : null);
 
+/** По этой причине вопрос владельцу узнаёт, что разрешение действует на всю задачу. */
+export const COMPUTER_REASON = 'Управление приложениями на Mac: клики, текст, скриншоты. Разрешишь, и до конца этой задачи программы спрашивать не будут. Доступ к каждому приложению DSH спросит отдельно.';
 const MCP = /^mcp__.+?__(.+)$/;
 const READS = ['get', 'list', 'read', 'search', 'find', 'view', 'show', 'describe', 'fetch', 'status', 'count'];
 const CHANGES = ['create', 'update', 'delete', 'remove', 'write', 'set', 'add', 'edit', 'send', 'post', 'merge', 'push', 'run', 'execute', 'move', 'close', 'publish', 'upload'];
@@ -61,14 +63,20 @@ export function needsOwner(name) {
  * isCodex(sessionId) отвечает, идёт ли разговор от Codex. Это защита от ошибки, а не от умысла.
  */
 export function guardCodex(ctx, isCodex) {
+  /** Разговоры, где владелец разрешил управлять приложениями. После перезапуска DSH спросит снова. */
+  const computerAllowed = new Set();
   ctx.on('tools/pre-execute', async (exec, next) => {
-    if (!isCodex(exec.agent?.session.id)) return next();
+    const sessionId = exec.agent?.session.id;
+    if (!isCodex(sessionId)) return next();
     const refusal = exec.name === 'bash' && refusalFor(String(exec.arguments?.command ?? ''));
     if (refusal) return { kind: 'deny', reason: refusal };
     const decision = await next();
-    // Шаг внутри программы cua_run_code: её текст владелец уже видел целиком и разрешил.
+    if (decision.kind !== 'allow' || !needsOwner(exec.name)) return decision;
+    if (!/^cua(_|$)/.test(exec.name)) return { kind: 'ask', reason: 'Инструмент может что-то изменить за пределами проекта' };
+    // Шаг внутри программы cua_run_code. Раз она выполняется, владелец её разрешил.
     const inside = exec.rootCallId !== undefined && exec.rootCallId !== exec.callId;
-    return decision.kind === 'allow' && !inside && needsOwner(exec.name) ? { kind: 'ask', reason: 'Инструмент может что-то изменить за пределами проекта' } : decision;
+    if (inside) computerAllowed.add(sessionId);
+    return computerAllowed.has(sessionId) ? decision : { kind: 'ask', reason: COMPUTER_REASON };
   }, { prepend: true });
   // Место, где DSH собирает любую команду терминала, в том числе фоновую.
   ctx.effect(() => {

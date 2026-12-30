@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
 
+import { COMPUTER_REASON } from './codex-guard.js';
+
 const ALLOW = 'Разрешить один раз';
+const ALLOW_TASK = 'Разрешить на всю задачу';
 const REJECT = 'Отклонить';
 const BUTTON = /^(question|approval):([\w-]+):(\d+)$/;
 // Длиннее с телефона не прочитать, а разрешать непрочитанное нельзя.
@@ -29,17 +32,18 @@ export class OwnerQuestions {
   /** Разрешение на действие: только кнопкой, чтобы случайное «да» ничего не разрешило. author: кто просит, если не сам помощник. */
   approve(request, next, author) {
     const details = toolArguments(request);
+    const allow = request.reason === COMPUTER_REASON ? ALLOW_TASK : ALLOW;
     const shown = details !== '' && details.length <= DETAILS_LIMIT;
     const compose = (what) => [`🔐 ${author ? `${author}. ` : ''}Разрешить ${request.toolName}?`, request.reason, what].filter(Boolean).join('\n\n');
     const text = compose(shown ? details : 'Здесь не могу показать, что именно будет сделано. Разрешить можно только в Desktop.');
     // В Desktop длинное видно целиком. Чего не видно и там, разрешить можно только в разговоре самого агента.
     const desktop = details === ''
       ? { text: compose('Что именно будет сделано, видно только в разговоре этого агента. Разрешить можно там.'), options: [REJECT] }
-      : { text: compose(details), options: [ALLOW, REJECT] };
-    const options = shown ? [ALLOW, REJECT] : [REJECT];
+      : { text: compose(details), options: [allow, REJECT] };
+    const options = shown ? [allow, REJECT] : [REJECT];
     return this.#either(request, next, async (signal) => {
       const { option } = await this.#ask({ kind: 'approval', text, options, desktop, plain: true }, signal);
-      return option === ALLOW ? 'allowed-once' : 'rejected';
+      return option === allow ? 'allowed-once' : 'rejected';
     });
   }
 
