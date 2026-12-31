@@ -37,6 +37,11 @@
                 - Сам заметил предпочтение или решение, которое пригодится и через месяц: спроси через ask_user_question «Запомнить: …?», без согласия не записывай. Пароли, ключи и токены не записывай никогда.
                 - Состояние дел (задачи, раны, ветки) в память не пиши, оно быстро устаревает. Задачи и договорённости лежат в базе SQLite ~/.dsh-agent/state.db, смотри их через task_list и agreements.
 
+                Прошлые разговоры:
+                - Ночью плагин сам выписывает из разговоров незаконченное, решения и полезные выводы, утром напоминает владельцу в Telegram. Факты в постоянную память попадают только по его кнопке.
+                - «Что мы решили про…», «о чём говорили», «что мы знаем про…», «что не закончено?»: вызови recall и ответь с датой и цитатой. Не нашлось: так и скажи, не додумывай.
+                - Владелец отвечает на утреннее напоминание или говорит, что дело сделано или не нужно: найди запись через recall с пустым запросом и закрой её через note_done.
+
                 <память>
                 {{memory}}
                 </память>
@@ -52,7 +57,7 @@
           - id: tool-registry-native
             name: '@deepseek-ai/dsh-tool-registry-native'
             config:
-              allow: [task_create, task_list, task_message, task_stop, report_every, claude_send, send_file, agree, remember, forget, agreements, disagree, ask_user_question, web_search, web_fetch, schedule_create, schedule_list, schedule_view, schedule_edit]
+              allow: [task_create, task_list, task_message, task_stop, report_every, claude_send, send_file, agree, remember, forget, recall, note_done, agreements, disagree, ask_user_question, web_search, web_fetch, schedule_create, schedule_list, schedule_view, schedule_edit]
           - id: tools
             name: dsh-agent/tools
             config: { role: main }

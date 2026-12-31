@@ -6,7 +6,7 @@ const number = (description) => ({ type: 'number', description });
 const flag = (description) => ({ type: 'boolean', description });
 
 const TOOLS = {
-  main: ({ tasks, host, reports, mailbox, memory, sendFile }) => [
+  main: ({ tasks, host, reports, mailbox, memory, dream, sendFile }) => [
     tool('task_create', 'Создать задачу и отдать её отдельному агенту. Возвращается сразу, работа идёт в фоне.', {
       title: text('Короткое название'),
       cwd: text('Папка проекта, например ~/work/personal/afm'),
@@ -43,6 +43,12 @@ const TOOLS = {
       fact: text('Один факт, понятный без этого разговора: о чём он и к какому проекту относится'),
     }, (args) => memory.remember(args.fact)),
     tool('forget', 'Удалить запись из постоянной памяти по просьбе владельца.', { id: text('Номер или имя записи') }, (args) => memory.forget(args.id)),
+    tool('recall', 'Найти в записях о прошлых разговорах: что решили, что не закончили, что полезного узнали. Записи делает ночной разбор.', {
+      query: text('Слова для поиска. Пустая строка: последние записи, сначала незаконченные'),
+    }, (args) => dream.recall(args.query)),
+    tool('note_done', 'Закрыть незаконченное из recall, чтобы о нём не напоминать. Только когда владелец сказал, что оно сделано или не нужно.', {
+      id: text('Номер записи из recall'),
+    }, (args) => dream.finish(args.id)),
     tool('agreements', 'Действующие договорённости.', {}, () => host.agreements()),
     tool('disagree', 'Отменить договорённость, если владелец передумал.', { id: text('id из agreements') },
       (args) => { host.cancelAgreement(args.id); return 'Отменено.'; }),

@@ -24,6 +24,14 @@ const SCHEMA = `
     id TEXT PRIMARY KEY, task TEXT NOT NULL REFERENCES tasks(id), kind TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'active', data TEXT NOT NULL
   );
   CREATE TABLE IF NOT EXISTS reports (task TEXT PRIMARY KEY REFERENCES tasks(id), every_ms INTEGER NOT NULL, next_at INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS talk (
+    id INTEGER PRIMARY KEY, at INTEGER NOT NULL, speaker TEXT NOT NULL, listener TEXT NOT NULL, text TEXT NOT NULL, seen INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE TABLE IF NOT EXISTS notes (
+    id INTEGER PRIMARY KEY, kind TEXT NOT NULL, text TEXT NOT NULL, quote TEXT NOT NULL, said_at INTEGER NOT NULL,
+    state TEXT NOT NULL DEFAULT 'open', remind_at INTEGER, reminded INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE TABLE IF NOT EXISTS marks (name TEXT PRIMARY KEY, at INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS flags (name TEXT PRIMARY KEY);
 `;
 
@@ -251,6 +259,71 @@ export class Store {
 
   delayReport(task, nextAt) {
     this.#run('UPDATE reports SET next_at = ? WHERE task = ?', nextAt, task);
+  }
+
+  addTalk({ at, from, to, text }) {
+    this.#run('INSERT INTO talk (at, speaker, listener, text) VALUES (?, ?, ?, ?)', at, from, to, text);
+  }
+
+  /** Докуда прочитаны разговоры в терминале. undefined: ещё ни разу. */
+  get terminalReadAt() {
+    return this.#get("SELECT at FROM marks WHERE name = 'terminal'")?.at;
+  }
+
+  addTerminalTalk(messages, readAt) {
+    this.#db.exec('BEGIN');
+    try {
+      messages.forEach((message) => this.addTalk(message));
+      this.#run("INSERT OR REPLACE INTO marks (name, at) VALUES ('terminal', ?)", readAt);
+      this.#db.exec('COMMIT');
+    } catch (error) {
+      this.#db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  /** Ещё не разобранные сообщения не позже before. */
+  newTalk(before) {
+    return this.#all('SELECT * FROM talk WHERE seen = 0 AND at <= ? ORDER BY at, id', before);
+  }
+
+  /** Удаляет разобранное старше before. */
+  forgetTalk(before) {
+    this.#run('DELETE FROM talk WHERE seen = 1 AND at < ?', before);
+  }
+
+  /** Записи из разговоров, поля и состояния описаны в Dream. */
+  notes() {
+    return this.#all('SELECT * FROM notes ORDER BY id');
+  }
+
+  note(id) {
+    return this.#get('SELECT * FROM notes WHERE id = ?', id);
+  }
+
+  /** Итог разбора и отметка о прочитанном появляются вместе: сбой не потеряет и не задвоит записи. */
+  saveNotes({ added, closed, read }) {
+    this.#db.exec('BEGIN');
+    try {
+      for (const { kind, text, quote, saidAt, remindAt } of added) {
+        this.#run('INSERT INTO notes (kind, text, quote, said_at, remind_at) VALUES (?, ?, ?, ?, ?)', kind, text, quote, saidAt, remindAt);
+      }
+      for (const id of closed) this.moveNote(id, 'open', 'closing');
+      for (const id of read) this.#run('UPDATE talk SET seen = 1 WHERE id = ?', id);
+      this.#db.exec('COMMIT');
+    } catch (error) {
+      this.#db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  moveNote(id, from, to) {
+    return this.#db.prepare('UPDATE notes SET state = ? WHERE id = ? AND state = ?').run(to, id, from).changes === 1;
+  }
+
+  /** at: null больше не напоминает. */
+  remindNote(id, at, reminded) {
+    this.#run('UPDATE notes SET remind_at = ?, reminded = ? WHERE id = ?', at, reminded, id);
   }
 
   get paused() {

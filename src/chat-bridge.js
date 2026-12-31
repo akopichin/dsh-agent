@@ -1,5 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 
+import { OWNER } from './claude-journal.js';
 import { CLAUDE_MARK } from './mailbox.js';
 import { OwnerQuestions } from './owner-questions.js';
 import { askedBy } from './store.js';
@@ -13,6 +14,7 @@ const AGENT_REPLY = /^🤖 №(\d+) |^↩️ .*\(№(\d+)\)$/m;
 const AGENT_COMMAND = /^\/(\d+)$/;
 const HOST_BUTTON = /^host:([\da-f]+):(\w+)$/;
 const STOP_BUTTON = /^stop:(\d+)(:yes)?$/;
+const DREAM_BUTTON = /^dream:(\d+):(\w+)$/;
 const MAIN_PRESET = 'dsh-agent-main';
 // Telegram гасит «печатает…» через 5 секунд.
 const TYPING_EVERY_MS = 4000;
@@ -20,6 +22,9 @@ const PAGE_MESSAGES = 200;
 // Ограничение Telegram для ботов.
 const DOWNLOAD_LIMIT = 20_000_000;
 const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+
+const HELPER = 'Помощник';
+const PLUGIN = 'Плагин';
 
 /** Чем закончился ответ, если не обычным образом. */
 const TURN_NOTICES = {
@@ -51,6 +56,8 @@ export class ChatBridge {
   /** Последние слова ответа, которого ждёт Claude. undefined: не ждёт. */
   #forClaude;
   #toClaude;
+  #hear;
+  #pressDream;
   #log;
   #retryDelayMs;
   #questions;
@@ -65,11 +72,13 @@ export class ChatBridge {
    * keepFile(номер сообщения, имя, данные) сохраняет присланный файл и возвращает путь.
    * decide(id, ответ) принимает решение по команде на Mac, false: вопрос уже закрыт.
    * tasks: получает seenByMain(id реплики), mainReady(), ownerAnswer(id задачи, вопрос, ответ), tell(номер, текст) и ofSession(id сессии).
+   * hear({ from, to, text }) получает каждое сообщение этого разговора один раз.
+   * pressDream(id записи, ключ) возвращает ответ на кнопку под напоминанием.
    * toClaude(текст) получает ответ помощника на сообщение Claude.
    * commands: { '/имя': (параметр) => текст ответа }, работают без модели.
    * onEvent(событие) получает новые события сессии.
    */
-  constructor({ sessions, telegram, state, save, cwd, commands = {}, onEvent = () => {}, tasks, show = async () => {}, transcribe, keepFile, decide = () => false, toClaude = () => {}, holdTimeout = () => {}, log = () => {}, retryDelayMs = 2000 }) {
+  constructor({ sessions, telegram, state, save, cwd, commands = {}, onEvent = () => {}, tasks, show = async () => {}, transcribe, keepFile, decide = () => false, toClaude = () => {}, hear = () => {}, pressDream, holdTimeout = () => {}, log = () => {}, retryDelayMs = 2000 }) {
     this.#sessions = sessions;
     this.#telegram = telegram;
     this.#questions = new OwnerQuestions(telegram);
@@ -83,6 +92,8 @@ export class ChatBridge {
     this.#transcribe = transcribe;
     this.#decide = decide;
     this.#toClaude = toClaude;
+    this.#hear = hear;
+    this.#pressDream = pressDream;
     this.#holdTimeout = holdTimeout;
     this.#keepFile = keepFile;
     this.#log = log;
@@ -291,6 +302,8 @@ export class ChatBridge {
       if (!this.#decide(commandId, key)) await this.#telegram.send('Этот запрос уже закрыт.', signal);
       return undefined;
     }
+    const [, note, choice] = DREAM_BUTTON.exec(data) ?? [];
+    if (note) return this.#telegram.send(await this.#answerDream(Number(note), choice), signal);
     const [, agent, sure] = STOP_BUTTON.exec(data) ?? [];
     if (agent) return this.#stopAgent(agent, sure, message, signal);
     const { kind, closed } = this.#questions.takeButton(data);
@@ -301,6 +314,19 @@ export class ChatBridge {
     const label = message.reply_markup?.inline_keyboard.flat().find((button) => button.callback_data === data)?.text;
     if (label === undefined) return this.#telegram.send('Этот вопрос уже закрыт, ответь сообщением.', signal);
     return this.#prompt(`tg-${updateId}-${message.message_id}`, [{ type: 'text', text: `Отвечаю на вопрос «${message.text}»: ${label}` }], signal);
+  }
+
+  /** Поручение, которое владелец дал кнопкой. Повтор с тем же id DSH отбрасывает. */
+  async sayForOwner(id, text, signal) {
+    await this.#sessions.prompt({ sessionId: this.sessionId, requestId: `tg-${id}`, mode: 'queue', content: [{ type: 'text', text }] }, signal);
+  }
+
+  async #answerDream(id, choice) {
+    try {
+      return await this.#pressDream(id, choice);
+    } catch (error) {
+      return `Не получилось: ${error.message}`;
+    }
   }
 
   /** Остановку не отменить, а в списке легко нажать случайно, поэтому переспрашивает. */
@@ -367,6 +393,7 @@ export class ChatBridge {
       const text = textOf(data.message.content);
       if (this.#forClaude !== undefined && text.trim() !== '') this.#forClaude = text;
       await this.#sendText(text, signal);
+      this.#hear({ from: HELPER, to: OWNER, text });
     } else if (type === 'turn/end') {
       this.#setBusy(false);
       if (this.#forClaude) this.#toClaude(this.#forClaude);
@@ -382,6 +409,7 @@ export class ChatBridge {
     if (source?.kind !== 'user') return;
     if (eventIdOf(source)) this.#tasks?.seenByMain(eventIdOf(source));
     if (askedBy(eventIdOf(source) ?? '') === 'claude') this.#forClaude = '';
+    this.#hear({ from: eventIdOf(source) ? PLUGIN : OWNER, to: HELPER, text: textOf(content) });
     // Владелец уже видит своё сообщение в Telegram.
     if (TELEGRAM_REQUEST.test(source.rpcId ?? '')) return;
     if (eventIdOf(source)) await this.#sendText(textOf(content), signal);

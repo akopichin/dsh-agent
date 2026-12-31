@@ -107,7 +107,7 @@ function setup(t, sessions = new FakeSessions(), saved = { ...EMPTY_CHAT }, comm
   const telegram = new FakeTelegram();
   const stop = new AbortController();
   const env = { sessions, telegram, saved, stop: () => stop.abort() };
-  const bridge = new ChatBridge({ sessions, telegram, state: saved, save: (state) => { env.saved = state; }, cwd: '/w', commands, onEvent, tasks: { byNumber: (number) => { if (number !== '3') throw new Error(`Агент №${number} сейчас не работает`); return { number: 3, worker: 'codex', title: 'релиз' }; }, stopByNumber: (number) => { (env.stopped ??= []).push(number); return `⏹ Остановил №${number}`; }, mainReady() {}, seenByMain() {}, ofSession: (id) => (id === 'codex' ? { number: 3, worker: 'codex', title: 'релиз' } : undefined), tell: async (...args) => { (env.told ??= []).push(args); if (args[0] === 7) throw new Error('Агент №7 сейчас не работает'); return `Передал №${args[0]}`; }, ownerAnswer: async (...args) => { env.answered = args; if (args[2] === 'поздно') throw new Error('Такой активной задачи нет'); return 'Передал clodik дословно.'; } }, show: async (...args) => { env.shown = args; }, transcribe: async (audio) => { if (`${audio}` === 'шум') throw new Error('нет программы'); return `${audio}`.trim(); }, keepFile: (id, name) => `/mail/${id}/${name}`, decide: (...args) => { env.decided = args; return args[1] === 'once'; }, toClaude: (text) => { (env.claude ??= []).push(text); }, holdTimeout: ({ timeout }) => { (env.held ??= []).push(timeout.id); }, retryDelayMs: 1 });
+  const bridge = new ChatBridge({ sessions, telegram, state: saved, save: (state) => { env.saved = state; }, cwd: '/w', commands, onEvent, tasks: { byNumber: (number) => { if (number !== '3') throw new Error(`Агент №${number} сейчас не работает`); return { number: 3, worker: 'codex', title: 'релиз' }; }, stopByNumber: (number) => { (env.stopped ??= []).push(number); return `⏹ Остановил №${number}`; }, mainReady() {}, seenByMain() {}, ofSession: (id) => (id === 'codex' ? { number: 3, worker: 'codex', title: 'релиз' } : undefined), tell: async (...args) => { (env.told ??= []).push(args); if (args[0] === 7) throw new Error('Агент №7 сейчас не работает'); return `Передал №${args[0]}`; }, ownerAnswer: async (...args) => { env.answered = args; if (args[2] === 'поздно') throw new Error('Такой активной задачи нет'); return 'Передал clodik дословно.'; } }, show: async (...args) => { env.shown = args; }, transcribe: async (audio) => { if (`${audio}` === 'шум') throw new Error('нет программы'); return `${audio}`.trim(); }, keepFile: (id, name) => `/mail/${id}/${name}`, decide: (...args) => { env.decided = args; return args[1] === 'once'; }, toClaude: (text) => { (env.claude ??= []).push(text); }, hear: (message) => { (env.heard ??= []).push(message); }, pressDream: async (id, key) => { if (key === 'keep') throw new Error('Память заполнена'); return `${key} ${id}`; }, holdTimeout: ({ timeout }) => { (env.held ??= []).push(timeout.id); }, retryDelayMs: 1 });
   env.bridge = bridge;
   env.done = bridge.run(stop.signal);
   t.after(async () => { stop.abort(); await env.done; });
@@ -598,4 +598,27 @@ test('вопрос плагина закрывает кнопка, а не те�
   const [{ id }] = env.bridge.questions.pending();
   env.bridge.questions.decide({ id, key: 'Передать' });
   assert.equal(await answer, 'Передать');
+});
+
+test('каждое сообщение разговора уходит в ночной разбор с настоящим автором', async (t) => {
+  const env = setup(t);
+  const { sessions, telegram } = env;
+  telegram.write(1, 'привет');
+  await wait(() => sessions.log.length === 2);
+  sessions.answer('здравствуй');
+  sessions.append('user/message', { source: { kind: 'user', rpcId: 'event-1' }, content: [{ type: 'text', text: '✅ готово' }] });
+  await env.bridge.sayForOwner('dream-7', 'поручение');
+  await wait(() => env.heard?.length === 4);
+  assert.deepEqual(env.heard.map(({ from, to, text }) => [from, to, text]), [
+    ['Ты', 'Помощник', 'привет'], ['Помощник', 'Ты', 'здравствуй'], ['Плагин', 'Помощник', '✅ готово'], ['Ты', 'Помощник', 'поручение'],
+  ]);
+});
+
+test('кнопка под напоминанием отвечает владельцу, отказ тоже виден', async (t) => {
+  const { telegram } = setup(t);
+  const buttons = [{ label: '✅', data: 'dream:7:done' }, { label: '📌', data: 'dream:8:keep' }];
+  telegram.press(1, 'Напоминаю', buttons, 0);
+  telegram.press(2, 'Напоминаю', buttons, 1);
+  await wait(() => telegram.sent.length === 2);
+  assert.deepEqual(telegram.sent, ['done 7', 'Не получилось: Память заполнена']);
 });

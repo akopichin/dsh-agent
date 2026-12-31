@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { AfmServe } from './src/afm-serve.js';
+import { askModel, codexModel } from './src/ask-model.js';
 import { Background } from './src/background.js';
 import { Brain, EMPTY_BRAIN } from './src/brain.js';
 import { ChatBridge, EMPTY_CHAT } from './src/chat-bridge.js';
@@ -12,6 +13,7 @@ import { ClaudeJournal, OWNER } from './src/claude-journal.js';
 import { ClaudeTalk } from './src/claude-talk.js';
 import { ClodikChannel } from './src/clodik-channel.js';
 import { guardCodex } from './src/codex-guard.js';
+import { Dream } from './src/dream.js';
 import { keepHeartbeat } from './src/heartbeat.js';
 import { fixImageLimit } from './src/image-limit.js';
 import { keepFile } from './src/inbox.js';
@@ -29,6 +31,7 @@ import { Store } from './src/store.js';
 import { agentName, Tasks } from './src/tasks.js';
 import { MENU } from './src/telegram-menu.js';
 import { Telegram } from './src/telegram.js';
+import { terminalTalk } from './src/terminal-talk.js';
 import { describe, describeAgents, describeTask, listForClaude, stopButtons } from './src/tools.js';
 import { Watcher } from './src/watcher.js';
 
@@ -64,6 +67,7 @@ function start(ctx, root, config, log) {
     clodik,
     serveFile = path.join(os.homedir(), '.afm/serve/host.json'),
     pollMs,
+    claudeSessions = path.join(os.homedir(), '.claude/projects'),
     mail = fileURLToPath(new URL('./mail', import.meta.url)),
   } = config;
   const stop = new AbortController();
@@ -87,6 +91,29 @@ function start(ctx, root, config, log) {
   const notes = new ChatNotes({ session: () => ctx.sessions.get(bridge.sessionId), log });
   const store = new Store(path.join(root, 'state.db'));
   const memory = new Memory({ folder: path.join(root, 'memory') });
+  // Пока сессия ничего не выбирала и не спрашивала, она на модели по умолчанию.
+  const modelOf = async (sessionId) => {
+    const known = await ctx.sessionController.projections({ sessionId }, stop.signal);
+    return known?.values.modelSelection?.next ?? ctx.agentDefaultModel.currentSelection();
+  };
+  const dream = new Dream({
+    store,
+    telegram,
+    // Помощник бывает и на другой модели, а разбор всегда делает Codex.
+    ask: async (system, text, signal) => {
+      const model = await codexModel(ctx.llm, [await modelOf(bridge.sessionId), ctx.agentDefaultModel.currentSelection()]);
+      return askModel(ctx.llm, model, { system, text, signal });
+    },
+    remember: (fact) => memory.remember(fact),
+    assign: (id, text) => bridge.sayForOwner(`dream-${id}`, text, stop.signal),
+    terminal: (after, before) => terminalTalk(claudeSessions, after, before),
+    log,
+  });
+  /** Прямая переписка владельца видна в разговоре помощника и попадает в ночной разбор. */
+  const note = (message) => {
+    notes.add(message);
+    dream.hear(message);
+  };
   const host = new Host({
     store,
     telegram,
@@ -109,11 +136,7 @@ function start(ctx, root, config, log) {
   const reports = new Reports({ store, telegram, describe: (task) => describeTask(tasks.withProgress(task)), log });
   const brain = new Brain({
     llm: ctx.llm,
-    // Пока сессия ничего не выбирала и не спрашивала, она на модели по умолчанию.
-    current: async (sessionId) => {
-      const known = await ctx.sessionController.projections({ sessionId }, stop.signal);
-      return known?.values.modelSelection?.next ?? ctx.agentDefaultModel.currentSelection();
-    },
+    current: modelOf,
     select: (sessionId, model) => ctx.sessionController.selectModel({ sessionId, ...model }),
     sessions: () => [bridge.sessionId, ...tasks.leaders()].filter(Boolean),
     retry: (sessionId) => tasks.retry(sessionId),
@@ -135,7 +158,7 @@ function start(ctx, root, config, log) {
     restrict: async (sessionId) => { ctx.permissionPresets.setPreset({ sessionId, preset: 'workspace-write' }); },
     toOwner: (text) => telegram.send(text, stop.signal),
     toClaude: (from, text) => mailbox.relay(from, text),
-    note: (message) => notes.add(message),
+    note,
     created: ({ number, title }) => { notes.add({ task: number, title }); },
     onEvent,
     memory,
@@ -144,7 +167,7 @@ function start(ctx, root, config, log) {
   });
   const journal = new ClaudeJournal(path.join(root, 'claude-chat.json'), (message) => {
     // Переписка Claude с агентами остаётся в окне «💬 Claude».
-    if (message.from === OWNER || message.to === OWNER) notes.add(message);
+    if (message.from === OWNER || message.to === OWNER) note(message);
   });
   const talk = new ClaudeTalk({
     tasks,
@@ -195,6 +218,7 @@ function start(ctx, root, config, log) {
     '/heal': (task) => tasks.heal(task),
     '/log': (task) => (task ? tasks.log(task) : 'Нужен номер агента, он есть в /agents: /log 3'),
     '/memory': () => memory.list(),
+    '/dream': () => dream.now(),
     '/agreements': () => host.agreements(),
     '/restart': (word) => restart.ask(word),
     '/stop': () => { tasks.paused = true; return 'Новых поручений не будет, начатое доделают. Продолжить: /start_work'; },
@@ -212,6 +236,8 @@ function start(ctx, root, config, log) {
     show: showMain,
     decide: (id, key) => host.decide(id, key),
     toClaude: (text) => mailbox.relay('Помощник', text),
+    hear: (message) => dream.hear(message),
+    pressDream: (id, key) => dream.press(id, key),
     holdTimeout: ({ agent, timeout }) => {
       try { ctx.get('userQuestions')?.holdTimeout(agent, timeout.id); } catch (error) { log(`срок вопроса не снят: ${error.message}`); }
     },
@@ -227,12 +253,12 @@ function start(ctx, root, config, log) {
     brain.close();
     restart.close();
     mailbox.close();
-    await Promise.all([tasks.close(), host.close(), watcher.close(), reports.close()]);
+    await Promise.all([tasks.close(), host.close(), watcher.close(), reports.close(), dream.close()]);
     store.close();
   });
   ctx.effect(() => fixImageLimit(ctx.attachments));
   ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: '/dsh-agent/api', handler: desktopApi({ host, questions: bridge.questions, mailbox, journal, tasks }) }));
-  ctx.provide('dshAgent', { tasks, host, watcher, reports, mailbox, memory, sendFile });
+  ctx.provide('dshAgent', { tasks, host, watcher, reports, mailbox, memory, dream, sendFile });
   guardCodex(ctx, (sessionId) => tasks.isCodex(sessionId));
   // Впереди Desktop: он забирает запрос себе и дальше не передаёт.
   ctx.on('approval/request', (request, next) => bridge.approve(request, next), { prepend: true });
@@ -241,6 +267,7 @@ function start(ctx, root, config, log) {
   tasks.start();
   watcher.start();
   reports.start();
+  dream.start();
   telegram.setMenu(MENU, stop.signal).catch((error) => { if (!stop.signal.aborted) log(`меню команд: ${error.message}`); });
   bridge.run(stop.signal).catch((error) => log(`чат остановился: ${error.message}`));
 }

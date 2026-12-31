@@ -72,7 +72,7 @@ export class Telegram {
 
   /**
    * Возвращает последнее сообщение, когда всё дошло: пропавшую сеть пережидает.
-   * buttons: [{ label, data }], встают под последней частью текста. plain: показать текст буквально, без разметки.
+   * buttons: [{ label, data }], встают под последней частью текста, несколько в одном ряду вложенным списком. plain: показать текст буквально, без разметки.
    */
   async send(text, signal, { buttons = [], plain = false } = {}) {
     const parts = plain ? text.match(PLAIN_PART) : split(text, MESSAGE_LIMIT);
@@ -80,7 +80,7 @@ export class Telegram {
     for (const [index, part] of parts.entries()) {
       const message = { chat_id: this.#chatId, link_preview_options: { is_disabled: true } };
       if (buttons.length > 0 && index === parts.length - 1) {
-        message.reply_markup = { inline_keyboard: buttons.map(({ label, data }) => [{ text: label, callback_data: data }]) };
+        message.reply_markup = { inline_keyboard: buttons.map((row) => [row].flat().map(({ label, data }) => ({ text: label, callback_data: data }))) };
       }
       sent = await this.#sendPart(message, part, plain, signal);
     }
